@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "888989008838",
+    "project_id": "oralytics-977ea",
+    "storage_bucket": "oralytics-977ea.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:888989008838:android:e220fd9c72f656999b28c7",
+        "android_client_info": {
+          "package_name": "com.example.oralytics"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDpQ_Rta5wWD7uwRRYypG-xzwoZ2EANV20"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:888989008838:android:e41c6c08bc8925909b28c7",
+        "android_client_info": {
+          "package_name": "com.example.softpredict_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDpQ_Rta5wWD7uwRRYypG-xzwoZ2EANV20"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:888989008838:android:92abc95614f2dff29b28c7",
+        "android_client_info": {
+          "package_name": "com.oralytics.oralytics_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDpQ_Rta5wWD7uwRRYypG-xzwoZ2EANV20"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

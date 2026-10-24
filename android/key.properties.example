@@ -1,0 +1,8 @@
+# Template for Android Production App Signing
+# Copy this file to 'key.properties' in this directory (android/key.properties)
+# NEVER commit key.properties or *.jks files to git.
+
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=upload
+storeFile=C:/path/to/your/upload-keystore.jks

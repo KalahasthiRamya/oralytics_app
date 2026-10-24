@@ -1,0 +1,82 @@
+version: '3.8'
+
+services:
+  # ----------------------------------------------------
+  # 1. MongoDB Production Database Service
+  # ----------------------------------------------------
+  mongodb:
+    image: mongo:7.0
+    container_name: oralytics_db
+    restart: always
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-oralytics_admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Error: MONGO_ROOT_PASSWORD must be provided via environment variable or .env file}
+      MONGO_INITDB_DATABASE: ${MONGO_DATABASE:-oralytics_db}
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------------------
+  # 2. Python FastAPI Machine Learning Engine (Port 8000)
+  # ----------------------------------------------------
+  ai_service:
+    build:
+      context: ./ai_engine
+      dockerfile: Dockerfile
+    container_name: oralytics_ai_engine
+    restart: always
+    environment:
+      PORT: 8000
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - mongodb
+
+  # ----------------------------------------------------
+  # 3. Node.js Express REST API Backend Gateway (Port 3000)
+  # ----------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: oralytics_backend
+    restart: always
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${PORT:-3000}
+      MONGODB_URI: ${MONGODB_URI:?Error: MONGODB_URI must be provided via environment variable or .env file}
+      AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai_service:8000}
+      JWT_SECRET: ${JWT_SECRET:?Error: JWT_SECRET must be provided via environment variable or .env file}
+      JWT_EXPIRE: ${JWT_EXPIRE:-7d}
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api-docs/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      ai_service:
+        condition: service_healthy
+
+volumes:
+  mongo_data:
+    driver: local
+
+networks:
+  default:
+    name: oralytics_network

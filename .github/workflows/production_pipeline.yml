@@ -1,0 +1,94 @@
+name: Oralytics Production CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, production ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  # ----------------------------------------------------
+  # JOB 1: Flutter Frontend Test & Build
+  # ----------------------------------------------------
+  flutter_test_and_build:
+    name: Flutter Mobile Verification & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Java JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.x'
+          channel: 'stable'
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Run Flutter Tests
+        run: flutter test
+
+      - name: Build Android Release AAB
+        run: flutter build appbundle --release --no-codesign
+
+      - name: Upload Android Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-aab
+          path: build/app/outputs/bundle/release/app-release.aab
+
+  # ----------------------------------------------------
+  # JOB 2: Backend REST API Test & Docker Build
+  # ----------------------------------------------------
+  backend_ci:
+    name: Express REST API CI/CD
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Dependencies
+        working-directory: ./backend
+        run: npm ci
+
+      - name: Build Docker Container
+        run: docker build -t oralytics/backend:latest ./backend
+
+  # ----------------------------------------------------
+  # JOB 3: Python Machine Learning Engine CI/CD
+  # ----------------------------------------------------
+  ai_engine_ci:
+    name: Python AI Microservice CI/CD
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install AI Dependencies
+        working-directory: ./ai_engine
+        run: |
+          pip install -r requirements.txt
+
+      - name: Train ML Models & Validate
+        working-directory: ./ai_engine
+        run: python models/train_models.py
+
+      - name: Build AI Microservice Docker Image
+        run: docker build -t oralytics/ai_engine:latest ./ai_engine
