@@ -4,7 +4,9 @@ import 'package:provider/provider.dart';
 import '../providers/health_provider.dart';
 
 class AnalyticsScreen extends StatefulWidget {
-  const AnalyticsScreen({super.key});
+  final DateTime? currentDateOverride;
+
+  const AnalyticsScreen({super.key, this.currentDateOverride});
 
   @override
   State<AnalyticsScreen> createState() => _AnalyticsScreenState();
@@ -13,7 +15,7 @@ class AnalyticsScreen extends StatefulWidget {
 class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProviderStateMixin {
   int _selectedTimeRange = 0; // 0 = 7 Days, 1 = 30 Days, 2 = 90 Days
   int _selectedMetricTab = 0; // 0 = Smoking, 1 = Alcohol, 2 = Water, 3 = Brushing
-  int _selectedBarIndex = 6; // Selected bar for interactive inspection
+  int _selectedBarIndex = 6; // Selected bar for interactive inspection (defaults to Today)
   double _simulatedCigaretteReduction = 2.0; // Interactive Simulator Slider value
 
   late AnimationController _ringController;
@@ -116,7 +118,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
     final isSelected = _selectedTimeRange == index;
     return Expanded(
       child: GestureDetector(
-        onTap: () => setState(() => _selectedTimeRange = index),
+        onTap: () => setState(() {
+          _selectedTimeRange = index;
+          _selectedBarIndex = index == 0 ? 6 : 5;
+        }),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(vertical: 10),
@@ -145,7 +150,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
       selected: isSelected,
       onSelected: (_) => setState(() {
         _selectedMetricTab = index;
-        _selectedBarIndex = 6;
+        _selectedBarIndex = _selectedTimeRange == 0 ? 6 : 5;
       }),
       selectedColor: color.withOpacity(0.2),
       side: BorderSide(color: isSelected ? color : theme.colorScheme.outlineVariant),
@@ -187,7 +192,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Oral Health Index', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-                      Text('Based on assessment & daily logs', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withOpacity(0.6))),
+                      Text('Based on baseline assessment & habit progress', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withOpacity(0.6))),
                     ],
                   ),
                   Container(
@@ -240,10 +245,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _buildRingStat('Gum Health', '${(score * 0.9).round()}%', Colors.teal, theme),
-                  _buildRingStat('Enamel Clarity', '${(score * 0.85).round()}%', Colors.blue, theme),
-                  _buildRingStat('Saliva Buffer', '${(score * 0.95).round()}%', Colors.purple, theme),
+                  _buildRingStat('Est. Gum Health', '${(score * 0.9).round()}%', Colors.teal, theme),
+                  _buildRingStat('Est. Enamel Clarity', '${(score * 0.85).round()}%', Colors.blue, theme),
+                  _buildRingStat('Est. Saliva Buffer', '${(score * 0.95).round()}%', Colors.purple, theme),
                 ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '*Sub-scores are estimates derived from baseline assessment, not clinical diagnostic measurements.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurface.withOpacity(0.55),
+                  fontSize: 10,
+                ),
               ),
             ],
           ),
@@ -265,20 +279,116 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
   List<String> _getTimeRangeLabels() {
     switch (_selectedTimeRange) {
       case 0:
-        return ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Today'];
+        return _getSevenDayLabels();
       case 1:
         return ['Wk 1', 'Wk 2', 'Wk 3', 'Wk 4', 'Wk 5', 'Current'];
       case 2:
         return ['M-3', 'M-2.5', 'M-2', 'M-1.5', 'M-1', 'Recent'];
       default:
-        return ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Today'];
+        return _getSevenDayLabels();
     }
+  }
+
+  List<String> _getSevenDayLabels() {
+    const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    final now = widget.currentDateOverride ?? DateTime.now();
+    final labels = <String>[];
+    for (int i = 6; i >= 1; i--) {
+      final pastDate = now.subtract(Duration(days: i));
+      labels.add(weekdayNames[pastDate.weekday - 1]);
+    }
+    labels.add('Today');
+    return labels;
   }
 
   Widget _buildInteractiveBarChart(ThemeData theme, HealthProvider healthProvider) {
     final days = _getTimeRangeLabels();
     final data = _getChartDataForSelectedMetric(healthProvider);
     final color = _getMetricColor();
+
+    final timeRangeTitle = _selectedTimeRange == 0
+        ? '7 Days Trend'
+        : (_selectedTimeRange == 1 ? '30 Days Aggregated' : '90 Days Lifetime Trend');
+
+    // For 30- and 90-day views, render truthful insufficient historical data state
+    if (_selectedTimeRange != 0) {
+      return Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  timeRangeTitle,
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold, color: color),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withOpacity(0.15),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade700.withOpacity(0.3)),
+                  ),
+                  child: Text(
+                    'No Long-Term History',
+                    style: TextStyle(color: Colors.amber.shade900, fontSize: 10, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.35),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: theme.colorScheme.outlineVariant),
+              ),
+              child: Column(
+                children: [
+                  Icon(Icons.history_toggle_off_rounded, size: 44, color: theme.colorScheme.primary),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Insufficient Historical Data',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Long-term ${_selectedTimeRange == 1 ? '30-day' : '90-day'} analytics require consistent daily logs over multiple weeks. Continue logging daily to build verified trendlines.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withOpacity(0.7)),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primary.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      'Verified records available: Today only',
+                      style: TextStyle(
+                        color: theme.colorScheme.primary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     if (_selectedBarIndex >= data.length) {
       _selectedBarIndex = data.length - 1;
@@ -287,9 +397,20 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
     final selectedVal = data[_selectedBarIndex];
     final selectedDay = days[_selectedBarIndex];
 
-    final timeRangeTitle = _selectedTimeRange == 0
-        ? '7 Days Trend'
-        : (_selectedTimeRange == 1 ? '30 Days Aggregated' : '90 Days Lifetime Trend');
+    final availableVals = data.whereType<double>().toList();
+    final double maxVal = availableVals.isEmpty ? 0.0 : availableVals.reduce((a, b) => a > b ? a : b);
+    final double effectiveMax = maxVal == 0.0 ? 1.0 : maxVal;
+
+    String headerText;
+    if (selectedVal == null) {
+      headerText = '$selectedDay ($timeRangeTitle): Unavailable (No log recorded)';
+    } else {
+      final formattedVal = selectedVal.truncateToDouble() == selectedVal
+          ? selectedVal.toInt().toString()
+          : selectedVal.toStringAsFixed(1);
+      final suffix = _selectedBarIndex == data.length - 1 ? ' (Recorded today)' : ' (Recorded)';
+      headerText = '$selectedDay ($timeRangeTitle): $formattedVal ${_getMetricUnit()}$suffix';
+    }
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -304,9 +425,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                '$selectedDay ($timeRangeTitle): $selectedVal ${_getMetricUnit()}',
-                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold, color: color),
+              Expanded(
+                child: Text(
+                  headerText,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: selectedVal != null ? color : theme.colorScheme.onSurface.withOpacity(0.8),
+                  ),
+                ),
               ),
               Text(
                 'Tap bars to inspect',
@@ -322,9 +448,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
               crossAxisAlignment: CrossAxisAlignment.end,
               children: List.generate(data.length, (i) {
                 final val = data[i];
-                final maxVal = data.reduce((a, b) => a > b ? a : b);
-                final heightFactor = maxVal == 0 ? 0.1 : (val / (maxVal * 1.2)).clamp(0.1, 1.0);
                 final isSelected = _selectedBarIndex == i;
+                final bool isMissing = val == null;
+                final bool isZero = val == 0.0;
+                final heightFactor = isMissing
+                    ? 0.14
+                    : (isZero ? 0.08 : (val / (effectiveMax * 1.2)).clamp(0.15, 1.0));
 
                 return GestureDetector(
                   onTap: () => setState(() => _selectedBarIndex = i),
@@ -335,12 +464,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
-                            color: color,
+                            color: isMissing ? theme.colorScheme.surfaceContainerHighest : color,
                             borderRadius: BorderRadius.circular(8),
+                            border: isMissing ? Border.all(color: theme.colorScheme.outlineVariant) : null,
                           ),
                           child: Text(
-                            '$val',
-                            style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                            isMissing
+                                ? 'No data'
+                                : (val.truncateToDouble() == val ? val.toInt().toString() : val.toStringAsFixed(1)),
+                            style: TextStyle(
+                              color: isMissing ? theme.colorScheme.onSurface.withOpacity(0.8) : Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                       const SizedBox(height: 4),
@@ -349,12 +485,32 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
                         width: isSelected ? 26 : 20,
                         height: 110 * heightFactor,
                         decoration: BoxDecoration(
-                          color: isSelected ? color : color.withOpacity(0.4),
-                          borderRadius: BorderRadius.circular(8),
-                          boxShadow: isSelected
+                          color: isMissing
+                              ? theme.colorScheme.surfaceContainerHighest.withOpacity(0.5)
+                              : (isSelected ? color : color.withOpacity(0.4)),
+                          borderRadius: BorderRadius.circular(isMissing ? 6 : 8),
+                          border: isMissing
+                              ? Border.all(
+                                  color: isSelected ? color : theme.colorScheme.outlineVariant,
+                                  width: isSelected ? 1.5 : 1.0,
+                                )
+                              : null,
+                          boxShadow: isSelected && !isMissing
                               ? [BoxShadow(color: color.withOpacity(0.4), blurRadius: 8, offset: const Offset(0, 4))]
                               : null,
                         ),
+                        child: isMissing
+                            ? Center(
+                                child: Text(
+                                  '-',
+                                  style: TextStyle(
+                                    color: theme.colorScheme.onSurface.withOpacity(0.4),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              )
+                            : null,
                       ),
                       const SizedBox(height: 8),
                       Text(
@@ -371,39 +527,56 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
               }),
             ),
           ),
+          const SizedBox(height: 16),
+          // Informative data integrity footer note
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest.withOpacity(0.3),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.info_outline, size: 14, color: theme.colorScheme.onSurface.withOpacity(0.6)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Today displays verified live log. Prior days without recorded entries are marked unavailable.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurface.withOpacity(0.6),
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  List<double> _getChartDataForSelectedMetric(HealthProvider hp) {
-    switch (_selectedTimeRange) {
-      case 0: // 7 Days
-        switch (_selectedMetricTab) {
-          case 0: return [6, 5, 4, 3, 3, 2, 1];
-          case 1: return [3, 2, 2, 1, 0, 0, 0];
-          case 2: return [1.2, 1.5, 1.8, 2.0, 2.2, 2.0, 2.5];
-          case 3: return [1, 2, 2, 2, 2, 2, 2];
-          default: return [0, 0, 0, 0, 0, 0, 0];
-        }
-      case 1: // 30 Days
-        switch (_selectedMetricTab) {
-          case 0: return [42, 35, 28, 20, 14, 7];
-          case 1: return [14, 10, 7, 4, 2, 0];
-          case 2: return [1.4, 1.7, 1.9, 2.1, 2.3, 2.6];
-          case 3: return [11, 13, 14, 14, 14, 14];
-          default: return [0, 0, 0, 0, 0, 0];
-        }
-      case 2: // 90 Days
-        switch (_selectedMetricTab) {
-          case 0: return [180, 135, 98, 65, 38, 15];
-          case 1: return [45, 30, 18, 9, 3, 0];
-          case 2: return [1.1, 1.5, 1.8, 2.2, 2.5, 2.7];
-          case 3: return [48, 54, 58, 60, 60, 60];
-          default: return [0, 0, 0, 0, 0, 0];
-        }
+  List<double?> _getChartDataForSelectedMetric(HealthProvider hp) {
+    if (_selectedTimeRange != 0) {
+      return List<double?>.filled(6, null);
+    }
+
+    final todayValue = _getTodayMetricValue(hp);
+    return [null, null, null, null, null, null, todayValue];
+  }
+
+  double _getTodayMetricValue(HealthProvider hp) {
+    switch (_selectedMetricTab) {
+      case 0:
+        return hp.todayCigarettes.toDouble();
+      case 1:
+        return hp.todayDrinks.toDouble();
+      case 2:
+        return hp.todayWaterLiters;
+      case 3:
+        return ((hp.morningBrushed ? 1 : 0) + (hp.nightBrushed ? 1 : 0)).toDouble();
       default:
-        return [0, 0, 0, 0, 0, 0, 0];
+        return 0.0;
     }
   }
 
@@ -429,7 +602,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
       case 1:
         return 'drinks';
       case 2:
-        return 'Liters';
+        return 'liters';
       case 3:
         return 'sessions';
       default:
