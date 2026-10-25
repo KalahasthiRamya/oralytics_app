@@ -31,7 +31,7 @@ Set these environment variables in your cloud hosting provider dashboard (e.g., 
 | `ALLOWED_ORIGINS` | `https://oralytics.web.app,https://yourdomain.com` | Restricts CORS to authorized web client domains. |
 | `JWT_SECRET` | 64-char hex string (`openssl rand -hex 32`) | Signs access tokens. |
 | `JWT_EXPIRE` | `7d` | Access token lifespan. |
-| `JWT_REFRESH_SECRET` | 64-char hex string (`openssl rand -hex 32`) | Signs refresh tokens. |
+| `JWT_REFRESH_SECRET` | 64-char hex string (`openssl rand -hex 32`) | Signs refresh tokens. (Canonical variable; legacy `REFRESH_SECRET` is supported during migration). |
 | `JWT_REFRESH_EXPIRE`| `30d` | Refresh token lifespan. |
 | `FIREBASE_PROJECT_ID`| `oralytics-977ea` | Validates audience claim on Firebase ID tokens. |
 | `ALLOW_MOCK_OTP` | `false` | **Critical:** Disables raw 4-digit mock OTP codes in production. |
@@ -96,7 +96,45 @@ Set these environment variables in your cloud hosting provider dashboard (e.g., 
 5. Deploy. The health check endpoint `https://<your-service>.onrender.com/api/health` will return `HTTP 200` once MongoDB Atlas connects.
 
 ### Option 2: Docker Container Deployment
-Run the verified multi-stage Docker container on any Docker host:
+
+#### A. Multi-Container Stack Deployment (`docker-compose.yml`)
+Run the complete 3-service production stack (MongoDB 7.0, Python FastAPI AI engine, and Node.js Express backend):
+
+1. **Pre-flight Environment Configuration**:
+   Create a `.env` file in the project root (or supply variables via your container management dashboard).
+   - **Required Variables**:
+     - `MONGO_ROOT_PASSWORD`: Strong password for the MongoDB admin account (required).
+     - `JWT_SECRET`: 64-character hex string (`openssl rand -hex 32`) for access tokens.
+     - `JWT_REFRESH_SECRET`: 64-character hex string (`openssl rand -hex 32`) for refresh tokens.
+   - **Optional Overrides**:
+     - `MONGO_ROOT_USER`: Defaults to `oralytics_admin`.
+     - `MONGO_DATABASE`: Defaults to `oralytics_db`.
+     - `MONGODB_URI`: If using external MongoDB Atlas, supply your `mongodb+srv://...` SRV URI. If omitted, Compose automatically connects to the internal `mongodb` container.
+     - `AI_SERVICE_URL`: Defaults to `http://ai_service:8000` (Compose service DNS).
+     - `GEMINI_API_KEY`, `SMTP_*`, `ALLOWED_ORIGINS`, `FIREBASE_PROJECT_ID`: Forwarded to container when set.
+
+2. **Networking & Security Considerations**:
+   - **Compose Service DNS vs. Host Loopback**:
+     Containers on the `oralytics_network` bridge communicate using service names:
+     - Backend to AI Engine: `http://ai_service:8000` (do NOT use `127.0.0.1:8000`, as `127.0.0.1` refers to the container itself).
+     - Backend to MongoDB: `mongodb:27017`.
+   - **URI Character Encoding**:
+     If `MONGO_ROOT_PASSWORD` contains URI-reserved characters (`@`, `:`, `/`, `?`, `#`, `&`, `%`), they must be percent-encoded in any explicit `MONGODB_URI` connection strings.
+   - **Local Port Shielding**:
+     MongoDB port 27017 is bound to `127.0.0.1:27017:27017` on the host to shield the database from external internet exposure while allowing local host inspection.
+   - **Lightweight Health Checks**:
+     - `ai_service` health check uses Python's standard-library `urllib.request` (no external `curl` package needed in `python:3.11-slim`).
+     - `backend` health check uses Alpine's built-in `wget` hitting the unauthenticated `/api/health` endpoint.
+
+3. **Launch the Stack**:
+   ```bash
+   # From repository root:
+   docker compose up -d
+   ```
+   *Note: Docker runtime validation was not executed on this development host as Docker is not installed locally.*
+
+#### B. Standalone Backend Container Deployment (`docker run`)
+If deploying only the backend container connected to an external MongoDB Atlas cluster:
 ```bash
 cd backend
 docker build -t oralytics-backend:latest .
