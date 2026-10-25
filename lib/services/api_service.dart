@@ -107,7 +107,8 @@ class ApiService {
   }
 
   // ----------------------------------------------------
-  // AUTHENTICATION API (Seamless Online & Offline Support)
+  // ----------------------------------------------------
+  // AUTHENTICATION API
   // ----------------------------------------------------
   static Future<Map<String, dynamic>> login(String identifier, String password) async {
     final res = await _safePost('/auth/login', {'identifier': identifier.trim(), 'password': password});
@@ -128,26 +129,11 @@ class ApiService {
         };
       }
     }
-    
-    // SEAMLESS OFFLINE SIGN-IN FALLBACK
-    debugPrint("⚡ Backend server offline. Seamless offline sign-in activated.");
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('access_token', 'offline_session_token');
-    
+
     return {
-      'success': true,
-      'statusCode': 200,
-      'isOffline': true,
-      'message': 'Signed in successfully (Offline Mode)',
-      'data': {
-        'user': {
-          'name': identifier.contains('@') ? identifier.split('@').first : 'Oralytics User',
-          'email': identifier.contains('@') ? identifier : '$identifier@oralytics.app',
-          'phone': identifier.contains('@') ? '+1 (555) 234-5678' : identifier,
-          'age': '28',
-          'gender': 'Male',
-        }
-      }
+      'success': false,
+      'statusCode': 503,
+      'message': 'Unable to connect to the server. Please check your internet connection.',
     };
   }
 
@@ -181,23 +167,10 @@ class ApiService {
       }
     }
 
-    // Offline fallback for phone sign-in if server is offline
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('access_token', 'offline_phone_token');
     return {
-      'success': true,
-      'statusCode': 200,
-      'isOffline': true,
-      'message': 'Signed in via Phone (Offline Mode)',
-      'data': {
-        'user': {
-          'name': 'Phone User',
-          'email': '${phone.replaceAll(RegExp(r'\D'), '')}@oralytics.app',
-          'phone': phone,
-          'age': '28',
-          'gender': 'Other',
-        }
-      }
+      'success': false,
+      'statusCode': 503,
+      'message': 'Unable to connect to the server. Please check your internet connection.',
     };
   }
 
@@ -221,25 +194,10 @@ class ApiService {
       }
     }
 
-    // SEAMLESS OFFLINE SIGN-UP FALLBACK
-    debugPrint("⚡ Backend server offline. Seamless offline account creation activated.");
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('access_token', 'offline_session_token');
-
     return {
-      'success': true,
-      'statusCode': 201,
-      'isOffline': true,
-      'message': 'Account created (Offline Mode)',
-      'data': {
-        'user': {
-          'name': userPayload['name'] ?? 'New User',
-          'email': userPayload['email'] ?? 'user@oralytics.app',
-          'phone': userPayload['phone'] ?? '+1 (555) 000-0000',
-          'age': userPayload['age'] ?? '25',
-          'gender': userPayload['gender'] ?? 'Other',
-        }
-      }
+      'success': false,
+      'statusCode': 503,
+      'message': 'Unable to connect to the server. Please check your internet connection.',
     };
   }
 
@@ -311,8 +269,31 @@ class ApiService {
     return {'success': false, 'statusCode': 500, 'message': 'Network/server error. Backend API unreachable.'};
   }
 
-  static Future<Map<String, dynamic>> microsoftLogin(String email, String name) async {
-    final res = await _safePost('/auth/microsoft', {'email': email, 'name': name});
+  /// Authenticates using a cryptographically signed Microsoft Entra ID token.
+  /// Direct email/name claims are strictly rejected for security.
+  static Future<Map<String, dynamic>> microsoftLogin([
+    String? idToken,
+    @Deprecated('Direct claims rejected; pass idToken instead') String? legacyName,
+  ]) async {
+    if (idToken == null || idToken.trim().isEmpty) {
+      return {
+        'success': false,
+        'statusCode': 400,
+        'message': 'Microsoft sign-in requires an ID token obtained through an authentic identity provider flow. Unverified identity claims are not accepted.',
+      };
+    }
+
+    final trimmed = idToken.trim();
+    final parts = trimmed.split('.');
+    if (parts.length != 3 || parts.any((p) => p.isEmpty)) {
+      return {
+        'success': false,
+        'statusCode': 400,
+        'message': 'Malformed Microsoft ID token. Token must be a valid tripartite JWT. Direct identity claims are rejected.',
+      };
+    }
+
+    final res = await _safePost('/auth/microsoft', {'idToken': trimmed});
     if (res != null) {
       final data = jsonDecode(res.body);
       if (res.statusCode == 200 && data['success'] == true) {
@@ -321,12 +302,17 @@ class ApiService {
         if (token != null) {
           await prefs.setString('access_token', token);
         }
-        return {'success': true, 'statusCode': 200, 'message': 'Microsoft Sign-In successful', 'data': data['data'] ?? data};
+        return {
+          'success': true,
+          'statusCode': 200,
+          'message': 'Microsoft Sign-In successful',
+          'data': data['data'] ?? data,
+        };
       } else {
         return {
           'success': false,
           'statusCode': res.statusCode,
-          'message': data['message'] ?? 'Microsoft authentication failed.',
+          'message': data['message'] ?? 'Microsoft authentication is currently unavailable.',
         };
       }
     }

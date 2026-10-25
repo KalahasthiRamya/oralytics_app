@@ -27,6 +27,7 @@ class UserProvider with ChangeNotifier {
   String tr(String key) => AppTranslations.getText(_selectedLanguage, key);
 
   UserProvider(this.prefs) {
+    _invalidateLegacyDummySessions();
     _isLoggedIn = prefs.getBool('isLoggedIn') ?? false;
     _wantsToWhitenTeeth = prefs.getBool('wantsToWhitenTeeth') ?? false;
     _wantsToReduceBleeding = prefs.getBool('wantsToReduceBleeding') ?? true;
@@ -43,6 +44,15 @@ class UserProvider with ChangeNotifier {
 
     if (_isLoggedIn) {
       fetchProfile();
+    }
+  }
+
+  void _invalidateLegacyDummySessions() {
+    final token = prefs.getString('access_token');
+    if (token == 'offline_session_token' || token == 'offline_phone_token') {
+      prefs.remove('access_token');
+      prefs.setBool('isLoggedIn', false);
+      _isLoggedIn = false;
     }
   }
 

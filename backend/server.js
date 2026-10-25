@@ -8,6 +8,10 @@ const connectDB = require('./config/db');
 const { isDbConnected } = require('./config/db');
 const setupSwagger = require('./config/swagger');
 const dbStore = require('./data/dbStore');
+const { validateJwtConfiguration } = require('./utils/generateToken');
+
+// Validate critical security configuration on startup before accepting requests
+validateJwtConfiguration();
 
 // Import Mongoose Models
 const User = require('./models/User');

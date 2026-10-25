@@ -426,20 +426,56 @@ const googleAuth = async (req, res) => {
 };
 
 const microsoftAuth = async (req, res) => {
-  const { idToken } = req.body;
-  if (!idToken) {
+  try {
+    const { idToken } = req.body || {};
+
+    // 1. Missing ID tokens or direct email/name assertions rejected with HTTP 400
+    if (!idToken || typeof idToken !== 'string' || !idToken.trim()) {
+      return errorResponse(
+        res,
+        400,
+        'Microsoft OAuth requires an active Microsoft Entra / Azure AD client configuration and cryptographic ID token verification. Direct email assertions are rejected.'
+      );
+    }
+
+    const trimmedToken = idToken.trim();
+
+    // 2. Reject malformed tokens safely without throwing an unhandled exception
+    // Check basic JWT string format (three dot-separated segments) without parsing or trusting claims
+    const tokenParts = trimmedToken.split('.');
+    if (tokenParts.length !== 3 || tokenParts.some(part => part.length === 0)) {
+      return errorResponse(
+        res,
+        400,
+        'Malformed Microsoft ID token. Token must be a valid tripartite JWT.'
+      );
+    }
+
+    // 3. Clear unavailable response when Microsoft integration is unconfigured (HTTP 503)
+    const configuredClientId = (process.env.MICROSOFT_CLIENT_ID || '').trim();
+    const isConfigured = configuredClientId && configuredClientId !== 'your_azure_ad_application_client_id';
+
+    if (!isConfigured) {
+      return errorResponse(
+        res,
+        503,
+        'Microsoft sign-in is currently unavailable: Microsoft Entra application integration is not configured on this server. Please sign in using verified Email & Password or SMS Phone OTP.'
+      );
+    }
+
+    // 4. In this placeholder phase, even if configured, cryptographic validation is pending
     return errorResponse(
       res,
-      400,
-      'Microsoft OAuth requires an active Microsoft Entra / Azure AD client configuration and cryptographic ID token verification. Direct email assertions are rejected.'
+      501,
+      'Microsoft OAuth token validation is pending Entra tenant configuration. Please sign in using verified Email & Password or SMS Phone OTP.'
+    );
+  } catch (err) {
+    return errorResponse(
+      res,
+      500,
+      'An unexpected error occurred during Microsoft authentication: ' + err.message
     );
   }
-
-  return errorResponse(
-    res,
-    501,
-    'Microsoft OAuth token validation is pending Entra tenant configuration. Please sign in using verified Email & Password or SMS Phone OTP.'
-  );
 };
 
 /**
