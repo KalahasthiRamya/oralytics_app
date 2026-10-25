@@ -11,28 +11,43 @@ const dbStore = require('../data/dbStore');
 const { isDbConnected } = require('../config/db');
 
 const getAIAnalysis = async (req, res) => {
-  const userId = req.user ? req.user.id : null;
-  let userContext = {};
-  
-  if (userId && isDbConnected()) {
-    try {
-      const assessment = await HealthAssessment.findOne({ userId });
-      userContext = {
-        oralHealthScore: assessment ? assessment.oralHealthScore : 82,
-        cigarettesPerDay: assessment ? assessment.cigarettesPerDay : 5,
-        drinksPerWeek: assessment ? assessment.alcoholDrinksPerWeek : 3,
-        symptoms: assessment ? assessment.oralSymptoms : ['Dry mouth', 'Bleeding gums'],
-      };
-    } catch (_) {}
+  try {
+    const userId = req.user ? req.user.id : null;
+    let userDoc = null;
+    let assessmentDoc = null;
+
+    if (userId) {
+      if (isDbConnected()) {
+        try {
+          userDoc = await User.findById(userId).select('-password');
+          assessmentDoc = await HealthAssessment.findOne({ userId });
+        } catch (_) {}
+      } else {
+        userDoc = dbStore.getUserById(userId);
+        assessmentDoc = dbStore.getAssessmentByUserId(userId);
+      }
+    }
+
+    // Map strictly valid existing fields without inventing missing measurements
+    const userHealthInput = AIService.mapUserHealthInput(userDoc, assessmentDoc);
+
+    const fallbackParams = {
+      cigarettesPerDay: assessmentDoc && typeof assessmentDoc.cigarettesPerDay === 'number' ? assessmentDoc.cigarettesPerDay : 5,
+      drinksPerWeek: assessmentDoc && typeof assessmentDoc.alcoholDrinksPerWeek === 'number' ? assessmentDoc.alcoholDrinksPerWeek : 3,
+      symptoms: assessmentDoc && Array.isArray(assessmentDoc.oralSymptoms) ? assessmentDoc.oralSymptoms : ['Dry mouth', 'Bleeding gums'],
+    };
+
+    const aiReport = await AIService.predictOralHealthWithPython(userHealthInput, fallbackParams);
+
+    return successResponse(res, 200, 'AI Oral Health Analysis generated', aiReport);
+  } catch (_) {
+    const safeFallback = AIService.generateOralHealthReport({
+      cigarettesPerDay: 5,
+      drinksPerWeek: 3,
+      symptoms: ['Dry mouth', 'Bleeding gums'],
+    });
+    return successResponse(res, 200, 'AI Oral Health Analysis generated', safeFallback);
   }
-
-  const aiReport = AIService.generateOralHealthReport({
-    cigarettesPerDay: userContext.cigarettesPerDay || 5,
-    drinksPerWeek: userContext.drinksPerWeek || 3,
-    symptoms: userContext.symptoms || ['Dry mouth', 'Bleeding gums'],
-  });
-
-  return successResponse(res, 200, 'AI Oral Health Analysis generated', aiReport);
 };
 
 const getAIRecommendations = async (req, res) => {

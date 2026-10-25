@@ -1,8 +1,309 @@
+const http = require('http');
 const https = require('https');
+const { URL } = require('url');
 
 class AIService {
   /**
-   * GENERATE ORAL HEALTH REPORT & RISK BREAKDOWN
+   * Safe parsing of AI_SERVICE_URL environment variable.
+   * Returns a valid URL object or null if unset, invalid, or unsupported protocol.
+   */
+  static getAiServiceUrl() {
+    const raw = process.env.AI_SERVICE_URL;
+    if (!raw || typeof raw !== 'string' || !raw.trim()) {
+      return null;
+    }
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return null;
+      }
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * REUSABLE HTTP HELPER FOR CALLING PYTHON FASTAPI AI ENGINE
+   * - Bounded timeout (default 2500ms)
+   * - Validates URL and protocol
+   * - Handles connection errors, timeouts, and non-2xx responses
+   * - Parses and validates JSON response
+   * - Strictly excludes user JWT, credentials, or tokens
+   * - Avoids logging health information or payload contents
+   */
+  static async callPythonAiService(endpointPath, payload = null, options = {}) {
+    const serviceUrl = AIService.getAiServiceUrl();
+    if (!serviceUrl) {
+      return {
+        success: false,
+        statusCode: null,
+        data: null,
+        error: 'AI_SERVICE_URL is unset or malformed',
+      };
+    }
+
+    const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 2500;
+    const method = options.method || (payload !== null ? 'POST' : 'GET');
+
+    return new Promise((resolve) => {
+      let resolved = false;
+      const safeResolve = (result) => {
+        if (!resolved) {
+          resolved = true;
+          resolve(result);
+        }
+      };
+
+      try {
+        const fullUrl = new URL(endpointPath, serviceUrl);
+        const isHttps = fullUrl.protocol === 'https:';
+        const client = isHttps ? https : http;
+
+        const requestBody = payload !== null ? JSON.stringify(payload) : null;
+
+        const reqOptions = {
+          hostname: fullUrl.hostname,
+          port: fullUrl.port || (isHttps ? 443 : 80),
+          path: fullUrl.pathname + fullUrl.search,
+          method,
+          headers: {
+            'Accept': 'application/json',
+          },
+          timeout: timeoutMs,
+        };
+
+        if (requestBody) {
+          reqOptions.headers['Content-Type'] = 'application/json';
+          reqOptions.headers['Content-Length'] = Buffer.byteLength(requestBody);
+        }
+
+        // NOTE: Strictly no user JWT or authentication headers sent to Python microservice
+        const req = client.request(reqOptions, (res) => {
+          let rawData = '';
+          res.on('data', (chunk) => { rawData += chunk; });
+          res.on('end', () => {
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              return safeResolve({
+                success: false,
+                statusCode: res.statusCode,
+                data: null,
+                error: `HTTP ${res.statusCode}`,
+              });
+            }
+
+            try {
+              const parsed = JSON.parse(rawData);
+              return safeResolve({
+                success: true,
+                statusCode: res.statusCode,
+                data: parsed,
+                error: null,
+              });
+            } catch (_) {
+              return safeResolve({
+                success: false,
+                statusCode: res.statusCode,
+                data: null,
+                error: 'Malformed JSON response from AI microservice',
+              });
+            }
+          });
+        });
+
+        req.on('timeout', () => {
+          req.destroy();
+          safeResolve({
+            success: false,
+            statusCode: null,
+            data: null,
+            error: `Connection timed out after ${timeoutMs}ms`,
+          });
+        });
+
+        req.on('error', (err) => {
+          safeResolve({
+            success: false,
+            statusCode: null,
+            data: null,
+            error: err.code || 'Network error reaching AI microservice',
+          });
+        });
+
+        if (requestBody) {
+          req.write(requestBody);
+        }
+        req.end();
+      } catch (err) {
+        safeResolve({
+          success: false,
+          statusCode: null,
+          data: null,
+          error: 'Invalid request configuration',
+        });
+      }
+    });
+  }
+
+  /**
+   * MAP STORED USER / ASSESSMENT DATA TO PYTHON UserHealthInput SCHEMA
+   * Maps only fields that actually exist and are valid.
+   * Does not invent missing measurements or clinically meaningful defaults.
+   */
+  static mapUserHealthInput(userDoc = null, assessmentDoc = null) {
+    const payload = {};
+
+    if (assessmentDoc) {
+      if (typeof assessmentDoc.cigarettesPerDay === 'number' && !isNaN(assessmentDoc.cigarettesPerDay)) {
+        payload.cigarettes_per_day = Math.max(0, Math.round(assessmentDoc.cigarettesPerDay));
+      }
+      if (typeof assessmentDoc.alcoholDrinksPerWeek === 'number' && !isNaN(assessmentDoc.alcoholDrinksPerWeek)) {
+        payload.drinks_per_week = Math.max(0, Math.round(assessmentDoc.alcoholDrinksPerWeek));
+      }
+      if (typeof assessmentDoc.waterIntakeLiters === 'number' && !isNaN(assessmentDoc.waterIntakeLiters)) {
+        payload.water_intake_l = Number(assessmentDoc.waterIntakeLiters.toFixed(2));
+      }
+
+      if (assessmentDoc.smokingDuration) {
+        const dur = String(assessmentDoc.smokingDuration).toLowerCase();
+        if (dur.includes('never') || payload.cigarettes_per_day === 0) {
+          payload.smoking_years = 0;
+        } else {
+          const matches = dur.match(/\d+/g);
+          if (matches && matches.length > 0) {
+            const nums = matches.map(Number);
+            payload.smoking_years = Math.round(nums.reduce((a, b) => a + b, 0) / nums.length);
+          }
+        }
+      }
+
+      if (assessmentDoc.brushingFrequency) {
+        const bf = String(assessmentDoc.brushingFrequency).toLowerCase();
+        if (bf.includes('3') || bf.includes('three')) {
+          payload.brushing_freq = 3;
+        } else if (bf.includes('twice') || bf.includes('2')) {
+          payload.brushing_freq = 2;
+        } else if (bf.includes('once') || bf.includes('1')) {
+          payload.brushing_freq = 1;
+        }
+      }
+
+      if (assessmentDoc.flossing !== undefined && assessmentDoc.flossing !== null) {
+        if (typeof assessmentDoc.flossing === 'boolean') {
+          payload.flossing = assessmentDoc.flossing;
+        } else if (typeof assessmentDoc.flossing === 'string') {
+          const fl = assessmentDoc.flossing.toLowerCase();
+          payload.flossing = fl !== 'never' && fl !== 'false';
+        }
+      }
+
+      if (assessmentDoc.mouthwashUsage !== undefined && assessmentDoc.mouthwashUsage !== null) {
+        if (typeof assessmentDoc.mouthwashUsage === 'boolean') {
+          payload.mouthwash = assessmentDoc.mouthwashUsage;
+        } else if (typeof assessmentDoc.mouthwashUsage === 'string') {
+          const mw = assessmentDoc.mouthwashUsage.toLowerCase();
+          payload.mouthwash = mw !== 'never' && mw !== 'false';
+        }
+      }
+
+      if (assessmentDoc.sleepHours) {
+        const sh = String(assessmentDoc.sleepHours);
+        const matches = sh.match(/\d+/g);
+        if (matches && matches.length > 0) {
+          payload.sleep_hours = Number(matches[0]);
+        }
+      }
+
+      if (Array.isArray(assessmentDoc.oralSymptoms)) {
+        payload.symptoms_count = assessmentDoc.oralSymptoms.length;
+      }
+    }
+
+    if (userDoc) {
+      if (userDoc.age) {
+        const parsedAge = parseInt(userDoc.age, 10);
+        if (!isNaN(parsedAge) && parsedAge > 0 && parsedAge < 120) {
+          payload.age = parsedAge;
+        }
+      }
+      if (userDoc.gender && typeof userDoc.gender === 'string' && userDoc.gender.trim()) {
+        payload.gender = userDoc.gender.trim();
+      }
+    }
+
+    return payload;
+  }
+
+  /**
+   * PREDICT ORAL HEALTH VIA PYTHON FASTAPI MICROSERVICE WITH FAIL-SAFE FALLBACK
+   * Calls /predict/oral-score and /predict/risk.
+   * Handles timeouts, network failures, malformed data, and partial results safely.
+   */
+  static async predictOralHealthWithPython(userHealthInput, fallbackParams = {}) {
+    const fallbackReport = AIService.generateOralHealthReport(fallbackParams);
+
+    // Call Python FastAPI endpoints in parallel
+    const [scoreRes, riskRes] = await Promise.all([
+      AIService.callPythonAiService('/predict/oral-score', userHealthInput),
+      AIService.callPythonAiService('/predict/risk', userHealthInput),
+    ]);
+
+    const scoreValid = scoreRes.success &&
+      scoreRes.data &&
+      typeof scoreRes.data.oral_health_score === 'number' &&
+      !isNaN(scoreRes.data.oral_health_score);
+
+    const riskValid = riskRes.success &&
+      riskRes.data &&
+      riskRes.data.risk_breakdown &&
+      typeof riskRes.data.risk_breakdown === 'object';
+
+    // If both calls failed or returned invalid data, fall back completely
+    if (!scoreValid && !riskValid) {
+      return fallbackReport;
+    }
+
+    // Determine final score
+    const finalScore = scoreValid
+      ? Math.max(0, Math.min(100, Math.round(scoreRes.data.oral_health_score)))
+      : fallbackReport.oralHealthScore;
+
+    // Build risk breakdown preserving Flutter contract
+    let riskBreakdown = { ...fallbackReport.riskBreakdown };
+    if (riskValid) {
+      const rb = riskRes.data.risk_breakdown;
+      riskBreakdown = {
+        gumBleedingRisk: typeof rb.gum_disease_risk === 'number' ? rb.gum_disease_risk : fallbackReport.riskBreakdown.gumBleedingRisk,
+        enamelStainRisk: typeof rb.tooth_staining_risk === 'number' ? rb.tooth_staining_risk : fallbackReport.riskBreakdown.enamelStainRisk,
+        dryMouthRisk: typeof rb.dry_mouth_risk === 'number' ? rb.dry_mouth_risk : fallbackReport.riskBreakdown.dryMouthRisk,
+        smokingRisk: typeof rb.smoking_risk === 'number' ? rb.smoking_risk : undefined,
+        alcoholRisk: typeof rb.alcohol_risk === 'number' ? rb.alcohol_risk : undefined,
+        gumDiseaseRisk: typeof rb.gum_disease_risk === 'number' ? rb.gum_disease_risk : undefined,
+        toothStainingRisk: typeof rb.tooth_staining_risk === 'number' ? rb.tooth_staining_risk : undefined,
+        badBreathRisk: typeof rb.bad_breath_risk === 'number' ? rb.bad_breath_risk : undefined,
+        overallRiskLevel: typeof riskRes.data.overall_risk_level === 'string' ? riskRes.data.overall_risk_level : undefined,
+      };
+    }
+
+    const details = [];
+    if (scoreValid && scoreRes.data.category) details.push(`Category: ${scoreRes.data.category}`);
+    if (riskValid && riskRes.data.overall_risk_level) details.push(`Overall Risk: ${riskRes.data.overall_risk_level}`);
+    const detailPart = details.length > 0 ? ` (${details.join(', ')})` : '';
+    const summaryText = `Your predicted Oral Health Index is ${finalScore}/100${detailPart}. Model predictions are generated for educational demonstration and preventive habit awareness only, not a clinical dental diagnosis.`;
+
+    return {
+      oralHealthScore: finalScore,
+      riskBreakdown,
+      summaryText,
+      source: scoreValid && riskValid ? 'python-fastapi-model' : 'python-fastapi-partial',
+      isMachineLearning: true,
+    };
+  }
+
+  /**
+   * GENERATE ORAL HEALTH REPORT & RISK BREAKDOWN (LOCAL CLINICAL ENGINE)
    */
   static generateOralHealthReport(params = {}) {
     const cigs = params.cigarettesPerDay || 0;
@@ -22,7 +323,9 @@ class AIService {
         enamelStainRisk: Math.min(95, Math.round((symptoms.includes('Tooth Stains') ? 50 : 25) + cigs * 4 + drinks * 2)),
         dryMouthRisk: Math.min(85, Math.round((symptoms.includes('Dry mouth') ? 55 : 15) + cigs * 2 + drinks * 3)),
       },
-      summaryText: `Your calculated Oral Health Index is ${oralHealthScore}/100. Based on your inputs, preventive habit changes will accelerate microvascular recovery.`,
+      summaryText: `Your calculated Oral Health Index is ${oralHealthScore}/100. Based on your inputs, preventive habit changes will accelerate microvascular recovery. Note: Educational demonstration only; not a clinical dental diagnosis.`,
+      source: 'clinical-fallback-engine',
+      isMachineLearning: false,
     };
   }
 
