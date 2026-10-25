@@ -32,6 +32,15 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Backend Test Dependencies
+        working-directory: ./backend
+        run: npm ci
+
       - name: Run Flutter Tests
         run: flutter test
 
