@@ -120,9 +120,10 @@ const getHealthStatus = (req, res) => {
     database: {
       status: dbConnected ? 'CONNECTED' : 'DISCONNECTED',
       clusterHost: dbInfo.host || null,
-      name: mongoose.connection.name || 'oralytics',
+      name: mongoose.connection.name || dbInfo.dbName || 'oralytics',
+      isStaging: Boolean(dbInfo.isStaging),
       storageEngine: dbConnected ? 'MongoDB Atlas / Mongoose ODM' : 'Local File Engine (Offline Degraded Mode)',
-      isProductionCluster: dbConnected,
+      isProductionCluster: Boolean(dbInfo.isProductionCluster),
       degradedMode: !dbConnected,
     },
     smtp: {
@@ -138,7 +139,7 @@ const getHealthStatus = (req, res) => {
     },
     auth: {
       firebaseProjectId: process.env.FIREBASE_PROJECT_ID || 'oralytics-977ea',
-      mockOtpAllowed: process.env.ALLOW_MOCK_OTP === 'true',
+      mockOtpAllowed: false,
     },
     environment: process.env.NODE_ENV || 'development',
     timestamp: new Date().toISOString(),

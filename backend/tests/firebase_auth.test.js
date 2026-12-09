@@ -653,3 +653,56 @@ test('firebaseAuthService fails explicitly when required service-account fields 
     }
   );
 });
+
+test('getDbStatus and authController storage metadata report isStaging=true and isProductionCluster=false in staging', async () => {
+  const dbConfig = require('../config/db');
+  const prevEnv = {
+    APP_ENV: process.env.APP_ENV,
+    NODE_ENV: process.env.NODE_ENV,
+    DB_NAME: process.env.DB_NAME,
+    REQUIRE_MONGODB: process.env.REQUIRE_MONGODB,
+  };
+
+  const uid = `fb_staging_meta_${Date.now()}`;
+  const email = `staging_meta_${Date.now()}@oralytics.test`;
+  let createdUserId = null;
+
+  try {
+    process.env.APP_ENV = 'staging';
+    process.env.NODE_ENV = 'staging';
+    process.env.DB_NAME = 'oralytics_staging';
+    delete process.env.REQUIRE_MONGODB;
+
+    const status = dbConfig.getDbStatus();
+    assert.equal(status.isStaging, true);
+    assert.equal(status.isProductionCluster, false);
+    assert.equal(status.dbName, 'oralytics_staging');
+
+    await withMockFirebaseVerify(
+      async () => ({
+        valid: true,
+        uid,
+        email,
+        emailVerified: true,
+        signInProvider: 'password',
+      }),
+      async () => {
+        const res = createMockRes();
+        await authController.login({ body: { idToken: 'valid_staging_token' } }, res);
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.body.data.storage.isStaging, true);
+        assert.equal(res.body.data.storage.isProductionCluster, false);
+        createdUserId = res.body.data.user.id;
+      }
+    );
+  } finally {
+    if (createdUserId) dbStore.deleteUser(createdUserId);
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = v;
+      }
+    }
+  }
+});

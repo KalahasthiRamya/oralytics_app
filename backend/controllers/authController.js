@@ -2,7 +2,7 @@ const { generateAccessToken, generateRefreshToken, verifyRefreshToken } = requir
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 const User = require('../models/User');
 const dbStore = require('../data/dbStore');
-const { isDbConnected } = require('../config/db');
+const { isDbConnected, getDbStatus } = require('../config/db');
 const firebaseAuthService = require('../services/firebaseAuthService');
 
 const EMAIL_ONLY_AUTH_MESSAGE =
@@ -47,10 +47,12 @@ function formatUserResponse(userDoc, fallbackId) {
 }
 
 function buildStorageMeta() {
+  const dbStatus = getDbStatus();
   return {
-    engine: isDbConnected() ? 'MongoDB Atlas' : 'Local File Engine (Offline Degraded)',
-    isProductionCluster: isDbConnected(),
-    warning: isDbConnected()
+    engine: dbStatus.connected ? 'MongoDB Atlas' : 'Local File Engine (Offline Degraded)',
+    isStaging: Boolean(dbStatus.isStaging),
+    isProductionCluster: Boolean(dbStatus.isProductionCluster),
+    warning: dbStatus.connected
       ? null
       : 'Operating in degraded offline mode. Data is NOT synced to MongoDB Atlas cluster.',
   };
