@@ -149,12 +149,64 @@ class _NotificationsScreenState extends State<NotificationsScreen> with SingleTi
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
+      body: Column(
         children: [
-          _buildNotificationListView(context, unreadList, healthProvider, theme, isUnreadTab: true),
-          _buildNotificationListView(context, readList, healthProvider, theme, isUnreadTab: false),
-          _buildNotificationListView(context, allList, healthProvider, theme, isUnreadTab: false),
+          _buildDemonstrationNotice(theme),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildNotificationListView(context, unreadList, healthProvider, theme, isUnreadTab: true),
+                _buildNotificationListView(context, readList, healthProvider, theme, isUnreadTab: false),
+                _buildNotificationListView(context, allList, healthProvider, theme, isUnreadTab: false),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDemonstrationNotice(ThemeData theme) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade900.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.amber.shade700, width: 1.5),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, color: Colors.amber.shade800, size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'PROTOTYPE / DEMONSTRATION MODE',
+                  style: TextStyle(
+                    color: Colors.amber.shade900,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'PROTOTYPE / DEMONSTRATION MODE: Notifications are illustrative examples and do not represent verified clinical appointments or diagnostic assessments.',
+                  style: TextStyle(
+                    color: theme.textTheme.bodyMedium?.color ?? Colors.black87,
+                    fontSize: 12.5,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -236,7 +288,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> with SingleTi
                   SnackBar(
                     duration: const Duration(seconds: 1),
                     content: Text(
-                      item.isRead ? 'Marked as unread' : 'Marked as read',
+                      item.isRead ? 'Marked as read' : 'Marked as unread',
                     ),
                   ),
                 );

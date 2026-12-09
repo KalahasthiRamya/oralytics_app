@@ -26,17 +26,26 @@ jobs:
       - name: Setup Flutter SDK
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.22.x'
+          flutter-version: '3.44.x'
           channel: 'stable'
 
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Backend Test Dependencies
+        working-directory: ./backend
+        run: npm ci
+
       - name: Run Flutter Tests
         run: flutter test
 
       - name: Build Android Release AAB
-        run: flutter build appbundle --release --no-codesign
+        run: flutter build appbundle --release
 
       - name: Upload Android Release Artifact
         uses: actions/upload-artifact@v4

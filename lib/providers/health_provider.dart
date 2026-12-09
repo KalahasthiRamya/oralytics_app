@@ -44,8 +44,25 @@ class HealthProvider with ChangeNotifier {
 
   // Notifications
   List<AppNotificationItem> _notifications = [];
+  final String? userIdOverride;
 
-  HealthProvider(this.prefs) {
+  static String storageKeyReadNotificationIds(String uid) =>
+      'oralytics_notifications_${uid}_read_ids';
+
+  String? get activeUserId {
+    if (userIdOverride != null) {
+      final overrideId = userIdOverride!.trim();
+      return overrideId.isNotEmpty ? overrideId : null;
+    }
+    final isLoggedIn = prefs.getBool('isLoggedIn') ?? false;
+    final uid = prefs.getString('user_uid');
+    if (isLoggedIn && uid != null && uid.trim().isNotEmpty) {
+      return uid.trim();
+    }
+    return null;
+  }
+
+  HealthProvider(this.prefs, {this.userIdOverride, bool syncOnStart = true}) {
     _smokeFreeDays = prefs.getInt('smokeFreeDays') ?? 5;
     _alcoholFreeDays = prefs.getInt('alcoholFreeDays') ?? 3;
     _hydrationStreak = prefs.getInt('hydrationStreak') ?? 7;
@@ -58,61 +75,64 @@ class HealthProvider with ChangeNotifier {
     _nightBrushed = prefs.getBool('nightBrushed') ?? false;
     
     _initNotifications();
-    _fetchHealth();
-    fetchDailySummary();
+    if (syncOnStart) {
+      _fetchHealth();
+      fetchDailySummary();
+    }
   }
 
   void _initNotifications() {
-    final readIds = prefs.getStringList('read_notification_ids');
-    
-    // Default initial state: unread items if readIds is null
-    final defaultReadState = readIds != null;
+    final uid = activeUserId;
+    List<String>? readIds;
+    if (uid != null) {
+      readIds = prefs.getStringList(storageKeyReadNotificationIds(uid));
+    }
 
     _notifications = [
       AppNotificationItem(
         id: 'notif_1',
-        title: 'Dentist Appointment Scheduled',
-        desc: 'Your routine dental checkup and teeth cleaning is scheduled for tomorrow at 10:00 AM.',
+        title: 'Demonstration Reminder: Dental Checkup',
+        desc: 'Educational reminder: Routine dental checkups and professional cleanings are recommended every 6 months.',
         icon: Icons.medical_services_rounded,
-        category: 'Appointment',
+        category: 'Sample Reminder',
         timestamp: DateTime.now().subtract(const Duration(hours: 2)),
-        isRead: defaultReadState ? readIds.contains('notif_1') : false,
+        isRead: readIds != null ? readIds.contains('notif_1') : false,
       ),
       AppNotificationItem(
         id: 'notif_2',
-        title: 'High Gum Sensitivity Alert',
-        desc: 'Your recent symptom log indicates high risk of gum inflammation. Recommended: Schedule a dental checkup.',
+        title: 'Demonstration Alert: Gum Health Guidance',
+        desc: 'Sample alert: If you experience bleeding or tender gums, schedule an evaluation with a licensed dental clinic.',
         icon: Icons.warning_amber_rounded,
-        category: 'Alert',
+        category: 'Sample Alert',
         timestamp: DateTime.now().subtract(const Duration(hours: 5)),
-        isRead: defaultReadState ? readIds.contains('notif_2') : false,
+        isRead: readIds != null ? readIds.contains('notif_2') : false,
       ),
       AppNotificationItem(
         id: 'notif_3',
         title: 'Hydration & Saliva Production',
         desc: 'Logging your daily water intake helps maintain natural saliva flow and prevents dry mouth.',
         icon: Icons.water_drop_rounded,
-        category: 'Reminder',
+        category: 'Tip',
         timestamp: DateTime.now().subtract(const Duration(hours: 12)),
-        isRead: defaultReadState ? readIds.contains('notif_3') : false,
+        isRead: readIds != null ? readIds.contains('notif_3') : false,
       ),
       AppNotificationItem(
         id: 'notif_4',
-        title: 'Smoke-Free Milestone!',
-        desc: 'Awesome job! You have maintained your smoke-free streak for 5 consecutive days.',
+        title: 'Smoke-Free Milestone (Demonstration)',
+        desc: 'Demonstration sample: Celebrating consecutive smoke-free milestones helps motivate oral tissue recovery.',
         icon: Icons.local_fire_department_rounded,
         category: 'Milestone',
         timestamp: DateTime.now().subtract(const Duration(days: 1)),
-        isRead: defaultReadState ? readIds.contains('notif_4') : true,
+        isRead: readIds != null ? readIds.contains('notif_4') : true,
       ),
       AppNotificationItem(
         id: 'notif_5',
-        title: 'Alcohol-Free Progress',
-        desc: 'Great work! You are 3 days alcohol-free. Your oral microbiome is recovering.',
+        title: 'Alcohol-Free Progress (Demonstration)',
+        desc: 'Demonstration sample: Tracking alcohol-free days supports oral microbiome balance and tissue regeneration.',
         icon: Icons.wine_bar_rounded,
         category: 'Milestone',
         timestamp: DateTime.now().subtract(const Duration(days: 2)),
-        isRead: defaultReadState ? readIds.contains('notif_5') : true,
+        isRead: readIds != null ? readIds.contains('notif_5') : true,
       ),
       AppNotificationItem(
         id: 'notif_6',
@@ -121,7 +141,7 @@ class HealthProvider with ChangeNotifier {
         icon: Icons.tips_and_updates_rounded,
         category: 'Tip',
         timestamp: DateTime.now().subtract(const Duration(days: 3)),
-        isRead: defaultReadState ? readIds.contains('notif_6') : true,
+        isRead: readIds != null ? readIds.contains('notif_6') : true,
       ),
     ];
   }
@@ -173,8 +193,23 @@ class HealthProvider with ChangeNotifier {
   }
 
   void _saveReadNotifications() {
+    final uid = activeUserId;
+    if (uid == null) {
+      // Unauthenticated session: fail safely without modifying shared or other user keys
+      return;
+    }
     final readIds = _notifications.where((n) => n.isRead).map((n) => n.id).toList();
-    prefs.setStringList('read_notification_ids', readIds);
+    prefs.setStringList(storageKeyReadNotificationIds(uid), readIds);
+  }
+
+  void updateSessionUser({String? newUserId}) {
+    _initNotifications();
+    notifyListeners();
+  }
+
+  void setNotificationsForTesting(List<AppNotificationItem> items) {
+    _notifications = items;
+    notifyListeners();
   }
   
   Future<void> _fetchHealth() async {

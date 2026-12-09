@@ -163,6 +163,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   void _showOAuthUnavailableDialog(String provider) {
+    final isMicrosoft = provider == 'Microsoft';
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -175,7 +176,9 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
               size: 28,
             ),
             const SizedBox(width: 10),
-            Text('$provider Sign-In'),
+            Expanded(
+              child: Text('$provider Sign-In'),
+            ),
           ],
         ),
         content: Column(
@@ -183,16 +186,18 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'OAuth 2.0 Single Sign-On requires registered client credentials (OAuth Client ID) in the $provider developer console.',
+              isMicrosoft
+                  ? 'Microsoft Sign-In is currently unavailable because Microsoft Entra ID application integration is not configured on this system.'
+                  : 'OAuth 2.0 Single Sign-On requires registered client credentials (OAuth Client ID) in the $provider developer console.',
               style: const TextStyle(fontSize: 14, height: 1.4),
             ),
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.blue.withOpacity(0.08),
+                color: Colors.blue.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.blue.withOpacity(0.3)),
+                border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
               ),
               child: const Row(
                 children: [
@@ -273,6 +278,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           final userCred = await FirebaseService.auth.signInWithCredential(credential);
           idToken = await userCred.user?.getIdToken();
         } catch (_) {}
+        if (!mounted) return;
         final res = await context.read<UserProvider>().loginWithPhoneOtp(
           phone: phone,
           idToken: idToken,
@@ -514,12 +520,14 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           child: Icon(icon, color: Colors.white, size: 18),
         ),
         const SizedBox(width: 14),
-        Text(
-          text,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 15,
-            fontWeight: FontWeight.w600,
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ],

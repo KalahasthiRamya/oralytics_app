@@ -13,7 +13,8 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Error: MONGO_ROOT_PASSWORD must be provided via environment variable or .env file}
       MONGO_INITDB_DATABASE: ${MONGO_DATABASE:-oralytics_db}
     ports:
-      - "27017:27017"
+      # Bound to loopback interface on host to shield database from external network exposure
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
     healthcheck:
@@ -37,7 +38,8 @@ services:
     ports:
       - "8000:8000"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      # Uses Python standard library (urllib.request) available in python:3.11-slim; exits 0 on 200 OK, nonzero on failure
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/').getcode() == 200 else 1)"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -56,14 +58,30 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: ${PORT:-3000}
-      MONGODB_URI: ${MONGODB_URI:?Error: MONGODB_URI must be provided via environment variable or .env file}
+      # If external MONGODB_URI is provided (e.g. MongoDB Atlas), it is used directly.
+      # If omitted, defaults to the internal Compose mongodb service container address.
+      # Note: If MONGO_ROOT_PASSWORD contains URI-reserved characters (e.g., @, :, /), they must be percent-encoded.
+      MONGODB_URI: ${MONGODB_URI:-mongodb://${MONGO_ROOT_USER:-oralytics_admin}:${MONGO_ROOT_PASSWORD}@mongodb:27017/${MONGO_DATABASE:-oralytics_db}?authSource=admin}
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai_service:8000}
       JWT_SECRET: ${JWT_SECRET:?Error: JWT_SECRET must be provided via environment variable or .env file}
       JWT_EXPIRE: ${JWT_EXPIRE:-7d}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Error: JWT_REFRESH_SECRET must be provided via environment variable or .env file}
+      JWT_REFRESH_EXPIRE: ${JWT_REFRESH_EXPIRE:-30d}
+      REQUIRE_MONGODB: ${REQUIRE_MONGODB:-true}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-oralytics-977ea}
+      ALLOW_MOCK_OTP: ${ALLOW_MOCK_OTP:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     ports:
       - "3000:3000"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api-docs/"]
+      # Uses built-in wget in node:20-alpine against lightweight unauthenticated /api/health endpoint
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:3000/api/health"]
       interval: 15s
       timeout: 5s
       retries: 3

@@ -6,7 +6,8 @@ import 'main_navigation.dart';
 import 'login_screen.dart';
 
 class ScoreScreen extends StatefulWidget {
-  const ScoreScreen({super.key});
+  final bool fromImageScanDemo;
+  const ScoreScreen({super.key, this.fromImageScanDemo = false});
 
   @override
   State<ScoreScreen> createState() => _ScoreScreenState();
@@ -28,7 +29,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
     final theme = Theme.of(context);
     final userProvider = context.watch<UserProvider>();
     final healthProvider = context.watch<HealthProvider>();
-    final int _targetScore = healthProvider.oralHealthScore;
+    final int targetScore = healthProvider.oralHealthScore;
     final isLoggedIn = userProvider.isLoggedIn;
 
     return Scaffold(
@@ -43,12 +44,12 @@ class _ScoreScreenState extends State<ScoreScreen> {
                 opacity: _startAnimations ? 1.0 : 0.0,
                 duration: const Duration(milliseconds: 800),
                 child: Text(
-                  'Your Analysis Complete',
+                  'Assessment Summary',
                   style: theme.textTheme.displayMedium,
                   textAlign: TextAlign.center,
                 ),
               ),
-              const SizedBox(height: 48),
+              const SizedBox(height: 36),
               
               // Animated Circular Score
               Center(
@@ -57,7 +58,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
                   duration: const Duration(milliseconds: 2000),
                   curve: Curves.easeOutCubic,
                   builder: (context, value, child) {
-                    final currentScore = (_targetScore * value).toInt();
+                    final currentScore = (targetScore * value).toInt();
                     return SizedBox(
                       width: 220,
                       height: 220,
@@ -65,27 +66,33 @@ class _ScoreScreenState extends State<ScoreScreen> {
                         fit: StackFit.expand,
                         children: [
                           CircularProgressIndicator(
-                            value: value * (_targetScore / 100),
+                            value: value * (targetScore / 100),
                             strokeWidth: 16,
                             backgroundColor: theme.colorScheme.surface,
                             color: theme.colorScheme.primary,
                           ),
                           Center(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text(
-                                  '$currentScore',
-                                  style: theme.textTheme.displayLarge?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                    color: theme.colorScheme.primary,
+                            child: Padding(
+                              padding: const EdgeInsets.all(16.0),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    '$currentScore',
+                                    style: theme.textTheme.displayLarge?.copyWith(
+                                      fontWeight: FontWeight.bold,
+                                      color: theme.colorScheme.primary,
+                                    ),
                                   ),
-                                ),
-                                Text(
-                                  'Oral Health Score',
-                                  style: theme.textTheme.bodyMedium,
-                                ),
-                              ],
+                                  Text(
+                                    'Baseline Questionnaire Score',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ],
@@ -94,16 +101,37 @@ class _ScoreScreenState extends State<ScoreScreen> {
                   },
                 ),
               ),
-              const SizedBox(height: 48),
+              const SizedBox(height: 24),
+
+              // Score Source Explanation Card
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Text(
+                  'Score Source: Calculated from your lifestyle and self-reported health assessment questionnaire responses. It is not an image-analysis result.',
+                  style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              const SizedBox(height: 36),
               
-              Text('Risk Factor Analysis', style: theme.textTheme.headlineMedium),
+              Text('Illustrative Risk Breakdown', style: theme.textTheme.headlineMedium),
+              const SizedBox(height: 4),
+              Text(
+                'Illustrative risk levels based on questionnaire lifestyle inputs; not derived from image diagnostics.',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
               const SizedBox(height: 16),
               
-              _buildAnimatedRiskBar(theme, 'Gum Bleeding Risk', 0.45, Colors.orange, 0),
+              _buildAnimatedRiskBar(theme, 'Gum Bleeding Risk (Illustrative)', 0.45, Colors.orange, 0),
               const SizedBox(height: 16),
-              _buildAnimatedRiskBar(theme, 'Enamel Stain Risk', 0.65, Colors.redAccent, 1),
+              _buildAnimatedRiskBar(theme, 'Enamel Stain Risk (Illustrative)', 0.65, Colors.redAccent, 1),
               const SizedBox(height: 16),
-              _buildAnimatedRiskBar(theme, 'Dry Mouth Risk', 0.30, Colors.amber, 2),
+              _buildAnimatedRiskBar(theme, 'Dry Mouth Risk (Illustrative)', 0.30, Colors.amber, 2),
               
               const SizedBox(height: 32),
               Text('AI Personalized Plan', style: theme.textTheme.headlineMedium),
@@ -125,7 +153,29 @@ class _ScoreScreenState extends State<ScoreScreen> {
                 1,
               ),
               
-              const SizedBox(height: 48),
+              const SizedBox(height: 36),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.medical_information_outlined, size: 18, color: theme.colorScheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Medical Notice: This wellness summary is for educational guidance only and does not replace regular professional examinations by a licensed dentist.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
               AnimatedOpacity(
                 opacity: _startAnimations ? 1.0 : 0.0,
                 duration: const Duration(milliseconds: 1000),

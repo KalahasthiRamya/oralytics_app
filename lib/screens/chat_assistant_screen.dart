@@ -10,7 +10,131 @@ import '../widgets/responsive_card.dart';
 
 class ChatAssistantScreen extends StatefulWidget {
   final String? initialQuery;
-  const ChatAssistantScreen({super.key, this.initialQuery});
+  final SharedPreferences? prefs;
+  final Future<List<Map<String, dynamic>>> Function()? fetchRemoteHistory;
+
+  const ChatAssistantScreen({
+    super.key,
+    this.initialQuery,
+    this.prefs,
+    this.fetchRemoteHistory,
+  });
+
+  static const String storageKey = 'oralytics_ai_chat_history_v2';
+
+  /// Identifies standard placeholder greetings that can be replaced when authentic history arrives.
+  static bool isWelcomeGreeting(Map<String, dynamic> msg) {
+    if (msg['isUser'] == true) return false;
+    final text = (msg['text'] ?? '').toString();
+    return text.startsWith('Hello ') &&
+        (text.contains('Oralytics AI Dental Assistant') || text.contains('Chat history cleared'));
+  }
+
+  /// Converts remote prompt/reply pairs from the backend into chronological user and assistant messages.
+  /// Handles missing fields, preserves pairing, and guarantees chronological ordering (oldest first).
+  static List<Map<String, dynamic>> convertRemoteHistoryToMessages(
+    List<Map<String, dynamic>> remoteHistory,
+  ) {
+    final List<Map<String, dynamic>> result = [];
+    if (remoteHistory.isEmpty) return result;
+
+    // Backend queries `sort({ createdAt: -1 })` (newest first).
+    // Sort chronologically ascending by createdAt / loggedAt, or fallback to reversed order.
+    final List<Map<String, dynamic>> sortedList = List<Map<String, dynamic>>.from(remoteHistory);
+    sortedList.sort((a, b) {
+      final aTimeStr = a['createdAt']?.toString() ?? a['loggedAt']?.toString();
+      final bTimeStr = b['createdAt']?.toString() ?? b['loggedAt']?.toString();
+      if (aTimeStr != null && bTimeStr != null) {
+        final aTime = DateTime.tryParse(aTimeStr);
+        final bTime = DateTime.tryParse(bTimeStr);
+        if (aTime != null && bTime != null) {
+          return aTime.compareTo(bTime);
+        }
+      }
+      return 0;
+    });
+
+    final iterable = sortedList.every((e) => e['createdAt'] == null && e['loggedAt'] == null)
+        ? remoteHistory.reversed
+        : sortedList;
+
+    for (final turn in iterable) {
+      final prompt = (turn['prompt'] ?? turn['message'] ?? '').toString().trim();
+      final reply = (turn['reply'] ?? turn['response'] ?? '').toString().trim();
+      final model = (turn['modelUsed'] ?? 'AI Dental Assistant').toString();
+      final turnId = (turn['_id'] ?? turn['id'] ?? '').toString();
+      final timestamp = turn['createdAt']?.toString() ??
+          turn['loggedAt']?.toString() ??
+          DateTime.now().toIso8601String();
+
+      if (prompt.isNotEmpty) {
+        result.add({
+          'isUser': true,
+          'text': prompt,
+          'timestamp': timestamp,
+          if (turnId.isNotEmpty) 'turnId': turnId,
+        });
+      }
+
+      if (reply.isNotEmpty) {
+        result.add({
+          'isUser': false,
+          'text': reply,
+          'model': model,
+          'timestamp': timestamp,
+          if (turnId.isNotEmpty) 'turnId': turnId,
+        });
+      }
+    }
+
+    return result;
+  }
+
+  /// Merges local messages with incoming remote messages without duplicating entries
+  /// and without dropping unsynchronized local messages (e.g. offline notes).
+  /// Preserves legitimate repeated questions by using turn identifiers and timestamps.
+  static List<Map<String, dynamic>> mergeChatMessages(
+    List<Map<String, dynamic>> localMessages,
+    List<Map<String, dynamic>> remoteMessages,
+  ) {
+    if (remoteMessages.isEmpty) {
+      return List<Map<String, dynamic>>.from(localMessages);
+    }
+
+    // Filter out initial placeholder greeting if genuine history is present
+    final effectiveLocal = localMessages.where((m) => !isWelcomeGreeting(m)).toList();
+    if (effectiveLocal.isEmpty) {
+      return List<Map<String, dynamic>>.from(remoteMessages);
+    }
+
+    final List<Map<String, dynamic>> merged = List<Map<String, dynamic>>.from(remoteMessages);
+
+    // Identify local messages not represented in remote history (e.g. offline-created turns)
+    for (final localMsg in effectiveLocal) {
+      final localTurnId = localMsg['turnId']?.toString();
+      final localIsUser = localMsg['isUser'] == true;
+      final localText = (localMsg['text'] ?? '').toString().trim();
+      final localTime = localMsg['timestamp']?.toString() ?? '';
+
+      bool existsInRemote = false;
+
+      if (localTurnId != null && localTurnId.isNotEmpty) {
+        existsInRemote = merged.any((r) =>
+            r['turnId']?.toString() == localTurnId && r['isUser'] == localIsUser);
+      } else if (localTime.isNotEmpty) {
+        existsInRemote = merged.any((r) =>
+            r['isUser'] == localIsUser &&
+            r['text']?.toString().trim() == localText &&
+            r['timestamp']?.toString() == localTime);
+      }
+
+      if (!existsInRemote) {
+        merged.add(Map<String, dynamic>.from(localMsg));
+      }
+    }
+
+    return merged;
+  }
 
   @override
   State<ChatAssistantScreen> createState() => _ChatAssistantScreenState();
@@ -21,7 +145,7 @@ class _ChatAssistantScreenState extends State<ChatAssistantScreen> {
   final ScrollController _scrollController = ScrollController();
 
   bool _isTyping = false;
-  bool _hasError = false;
+  SharedPreferences? _prefs;
 
   final List<Map<String, dynamic>> _messages = [];
 
@@ -44,26 +168,39 @@ class _ChatAssistantScreenState extends State<ChatAssistantScreen> {
     final userProvider = Provider.of<UserProvider>(context, listen: false);
     final userName = userProvider.name.split(' ').first;
 
-    final prefs = await SharedPreferences.getInstance();
-    final String? savedJson = prefs.getString('oralytics_ai_chat_history_v2');
+    final prefs = widget.prefs ?? await SharedPreferences.getInstance();
+    _prefs = prefs;
+
+    final String? savedJson = prefs.getString(ChatAssistantScreen.storageKey);
 
     if (savedJson != null && savedJson.isNotEmpty) {
       try {
-        final List<dynamic> decoded = jsonDecode(savedJson);
-        setState(() {
-          _messages.clear();
+        final dynamic decoded = jsonDecode(savedJson);
+        if (decoded is List) {
+          final List<Map<String, dynamic>> loaded = [];
           for (final item in decoded) {
-            _messages.add(Map<String, dynamic>.from(item));
+            if (item is Map) {
+              loaded.add(Map<String, dynamic>.from(item));
+            }
           }
-        });
-      } catch (_) {}
+          if (mounted) {
+            setState(() {
+              _messages.clear();
+              _messages.addAll(loaded);
+            });
+          }
+        }
+      } catch (e) {
+        debugPrint("Error parsing cached AI chat history: $e");
+      }
     }
 
-    if (_messages.isEmpty) {
+    if (_messages.isEmpty && mounted) {
       setState(() {
         _messages.add({
           'isUser': false,
-          'text': 'Hello $userName! I am Oralytics AI Dental Assistant. Ask me anything about your dental symptoms, oral health, or craving management today!',
+          'text':
+              'Hello $userName! I am Oralytics AI Dental Assistant. Ask me anything about your dental symptoms, oral health, or craving management today!',
           'timestamp': DateTime.now().toIso8601String(),
         });
       });
@@ -71,11 +208,24 @@ class _ChatAssistantScreenState extends State<ChatAssistantScreen> {
     }
 
     try {
-      final remoteHistory = await ApiService.getAIChatHistory();
+      final fetcher = widget.fetchRemoteHistory ?? ApiService.getAIChatHistory;
+      final remoteHistory = await fetcher();
+
       if (remoteHistory.isNotEmpty && mounted) {
-        // Remote history fetched cleanly
+        final converted = ChatAssistantScreen.convertRemoteHistoryToMessages(remoteHistory);
+        final merged = ChatAssistantScreen.mergeChatMessages(_messages, converted);
+
+        setState(() {
+          _messages.clear();
+          _messages.addAll(merged);
+        });
+
+        await _saveHistoryLocal();
+        _scrollToBottom();
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint("Notice: Remote chat history synchronization unavailable: $e");
+    }
 
     if (widget.initialQuery != null && widget.initialQuery!.trim().isNotEmpty) {
       Future.delayed(const Duration(milliseconds: 300), () {
@@ -87,16 +237,18 @@ class _ChatAssistantScreenState extends State<ChatAssistantScreen> {
   }
 
   Future<void> _saveHistoryLocal() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('oralytics_ai_chat_history_v2', jsonEncode(_messages));
+    final prefs = _prefs ?? widget.prefs ?? await SharedPreferences.getInstance();
+    _prefs = prefs;
+    await prefs.setString(ChatAssistantScreen.storageKey, jsonEncode(_messages));
   }
 
   Future<void> _clearHistory() async {
     final userProvider = Provider.of<UserProvider>(context, listen: false);
     final userName = userProvider.name.split(' ').first;
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('oralytics_ai_chat_history_v2');
+    final prefs = _prefs ?? widget.prefs ?? await SharedPreferences.getInstance();
+    _prefs = prefs;
+    await prefs.remove(ChatAssistantScreen.storageKey);
 
     setState(() {
       _messages.clear();
@@ -122,7 +274,6 @@ class _ChatAssistantScreenState extends State<ChatAssistantScreen> {
     };
 
     setState(() {
-      _hasError = false;
       _messages.add(userMsg);
       _isTyping = true;
     });
@@ -166,7 +317,6 @@ class _ChatAssistantScreenState extends State<ChatAssistantScreen> {
       if (!mounted) return;
       setState(() {
         _isTyping = false;
-        _hasError = true;
         _messages.add({
           'isUser': false,
           'text': 'Oralytics AI is temporarily offline. Please check your internet connection.',

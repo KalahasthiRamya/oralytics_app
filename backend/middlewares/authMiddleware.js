@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const { JWT_SECRET } = require('../utils/generateToken');
+const { JWT_SECRET, getJwtSecret } = require('../utils/generateToken');
 const { errorResponse } = require('../utils/apiResponse');
 const User = require('../models/User');
 
@@ -9,7 +9,8 @@ const protect = (req, res, next) => {
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
     try {
       token = req.headers.authorization.split(' ')[1];
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const secret = typeof getJwtSecret === 'function' ? getJwtSecret() : JWT_SECRET;
+      const decoded = jwt.verify(token, secret);
       if (decoded && decoded.id) {
         req.user = { id: decoded.id };
         return next();
