@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { generateAccessToken, generateRefreshToken } = require('../utils/generateToken');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 const User = require('../models/User');
@@ -485,10 +486,83 @@ const verifyFirebaseIdToken = async (idToken, expectedPhone) => {
   return firebaseAuthService.verifyIdToken(idToken, expectedPhone);
 };
 
+/**
+ * Validates a staging-only fixed 6-digit mock OTP strictly from environment configuration.
+ * Production and non-staging environments are unconditionally rejected.
+ */
+const verifyStagingMockOtp = (submittedOtp) => {
+  const nodeEnv = process.env.NODE_ENV;
+  const appEnv = process.env.APP_ENV;
+
+  if (nodeEnv === 'production' || appEnv === 'production') {
+    return {
+      allowed: false,
+      statusCode: 403,
+      message: 'Production phone login requires a cryptographically verified Firebase idToken. Mock OTP verification is disabled in production.',
+    };
+  }
+
+  if (nodeEnv !== 'staging' || process.env.ALLOW_MOCK_OTP !== 'true') {
+    return {
+      allowed: false,
+      statusCode: 403,
+      message: 'Phone login requires a cryptographically verified Firebase idToken. Mock OTP is only allowed when NODE_ENV=staging and ALLOW_MOCK_OTP=true.',
+    };
+  }
+
+  const configuredOtp = typeof process.env.STAGING_MOCK_OTP === 'string'
+    ? process.env.STAGING_MOCK_OTP.trim()
+    : '';
+  if (!/^\d{6}$/.test(configuredOtp)) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      message: 'Staging mock OTP is not configured as a valid 6-digit code.',
+    };
+  }
+
+  if (submittedOtp === undefined || submittedOtp === null || String(submittedOtp).trim() === '') {
+    return {
+      allowed: false,
+      statusCode: 400,
+      message: 'OTP code is required when no Firebase idToken is provided.',
+    };
+  }
+
+  if (typeof submittedOtp !== 'string' && typeof submittedOtp !== 'number') {
+    return {
+      allowed: false,
+      statusCode: 400,
+      message: 'Malformed OTP code. Expected a 6-digit numeric code.',
+    };
+  }
+
+  const normSubmitted = String(submittedOtp).trim();
+  if (!/^\d{6}$/.test(normSubmitted)) {
+    return {
+      allowed: false,
+      statusCode: 400,
+      message: 'Malformed OTP code. Expected a 6-digit numeric code.',
+    };
+  }
+
+  const isMatch = crypto.timingSafeEqual(
+    Buffer.from(normSubmitted, 'utf8'),
+    Buffer.from(configuredOtp, 'utf8')
+  );
+  if (!isMatch) {
+    return {
+      allowed: false,
+      statusCode: 401,
+      message: 'Invalid OTP code.',
+    };
+  }
+
+  return { allowed: true };
+};
+
 const phoneOtpLogin = async (req, res) => {
   const { phone, otp, idToken } = req.body;
-  const isProduction = process.env.NODE_ENV === 'production';
-  const allowMockOtp = process.env.ALLOW_MOCK_OTP === 'true';
 
   const normPhone = phone ? phone.trim().replaceAll(' ', '') : '';
   if (!normPhone) {
@@ -498,8 +572,8 @@ const phoneOtpLogin = async (req, res) => {
   let isVerified = false;
   let verificationMethod = 'UNKNOWN';
 
-  // 1. Primary: Cryptographic Firebase ID Token verification
-  if (idToken) {
+  // 1. Primary: Cryptographic Firebase ID Token verification (never falls back to mock OTP if supplied)
+  if (idToken !== undefined && idToken !== null) {
     const tokenResult = await verifyFirebaseIdToken(idToken, normPhone);
     if (tokenResult.valid) {
       isVerified = true;
@@ -509,21 +583,14 @@ const phoneOtpLogin = async (req, res) => {
     }
   }
 
-  // 2. Fallback: Only permitted in non-production environments when ALLOW_MOCK_OTP is explicitly enabled
+  // 2. Fallback: Restricted strictly to staging with ALLOW_MOCK_OTP=true and matching 6-digit STAGING_MOCK_OTP
   if (!isVerified) {
-    if (isProduction || !allowMockOtp) {
-      return errorResponse(
-        res,
-        403,
-        'Production phone login requires a cryptographically verified Firebase idToken. Insecure OTP mock verification is disabled in production.'
-      );
+    const mockResult = verifyStagingMockOtp(otp);
+    if (!mockResult.allowed) {
+      return errorResponse(res, mockResult.statusCode, mockResult.message);
     }
-    if (otp && String(otp).length >= 4) {
-      isVerified = true;
-      verificationMethod = 'DEV_MOCK_OTP';
-    } else {
-      return errorResponse(res, 400, 'Invalid OTP code.');
-    }
+    isVerified = true;
+    verificationMethod = 'STAGING_MOCK_OTP';
   }
 
   // Strict persistence guard under REQUIRE_MONGODB=true
