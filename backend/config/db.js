@@ -7,6 +7,20 @@ let isConnected = false;
 let retryTimer = null;
 let lastConnectionError = null;
 
+// Permitted runtime application environments
+const VALID_ENVIRONMENTS = ['production', 'staging', 'development', 'test'];
+
+/**
+ * Resolve and validate the active application environment
+ */
+const getActiveEnvironment = () => {
+  const env = (process.env.APP_ENV || process.env.NODE_ENV || 'development').trim().toLowerCase();
+  if (!VALID_ENVIRONMENTS.includes(env)) {
+    throw new Error(`[FATAL CONFIGURATION ERROR] Unknown environment "${env}". Permitted environments: ${VALID_ENVIRONMENTS.join(', ')}`);
+  }
+  return env;
+};
+
 // Attach persistent connection lifecycle listeners
 mongoose.connection.on('connected', () => {
   isConnected = true;
@@ -43,26 +57,92 @@ function scheduleReconnect() {
 }
 
 const connectDB = async () => {
-  console.log('[DB] Initiating MongoDB connection...');
-  const mongoURI = process.env.MONGODB_URI || process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/oralytics';
-  const isStrictProduction = process.env.NODE_ENV === 'production' && process.env.REQUIRE_MONGODB === 'true';
+  const currentEnv = getActiveEnvironment();
+  const isStaging = currentEnv === 'staging';
+  const isProduction = currentEnv === 'production';
+  const isStrictPersistence = (isProduction || isStaging) && process.env.REQUIRE_MONGODB === 'true';
+
+  console.log(`[DB] Initiating MongoDB connection for environment: [${currentEnv.toUpperCase()}]...`);
+
+  // Target Database Resolution & Guarding
+  let targetDb = process.env.DB_NAME;
+
+  if (isStaging) {
+    if (!targetDb || targetDb !== 'oralytics_staging') {
+      const err = new Error(`[CRITICAL SECURITY GUARD] Staging environment requires DB_NAME="oralytics_staging". Found: "${targetDb}". Startup halted.`);
+      console.error(err.message);
+      throw err;
+    }
+  } else if (!targetDb) {
+    targetDb = 'oralytics';
+  }
+
+  // Resolve Connection URI
+  let mongoURI = process.env.MONGODB_URI || process.env.MONGO_URI;
+
+  if (isStaging) {
+    if (!mongoURI) {
+      const err = new Error('[CRITICAL CONFIGURATION ERROR] Staging MONGODB_URI is required in backend/.env.staging. Startup halted.');
+      console.error(err.message);
+      throw err;
+    }
+    if (mongoURI.includes('<') || mongoURI.includes('ENTER_STAGING_PASSWORD')) {
+      const err = new Error('[CRITICAL CONFIGURATION ERROR] Staging MONGODB_URI contains unconfigured placeholder values. Please configure your Atlas staging password in backend/.env.staging.');
+      console.error(err.message);
+      throw err;
+    }
+  } else if (!mongoURI) {
+    mongoURI = 'mongodb://127.0.0.1:27017/oralytics';
+  }
 
   try {
     const conn = await mongoose.connect(mongoURI, {
+      dbName: targetDb,
       serverSelectionTimeoutMS: 8000,
       connectTimeoutMS: 8000,
     });
+
+    const connectedDbName = conn.connection.name;
+
+    // Strict Anti-Contamination Verification
+    if (isStaging) {
+      if (connectedDbName === 'oralytics') {
+        await mongoose.connection.close(false);
+        const err = new Error('[CRITICAL SECURITY VIOLATION] Staging environment connected to PRODUCTION database "oralytics"! Connection terminated to prevent data contamination.');
+        console.error(err.message);
+        throw err;
+      }
+      if (connectedDbName !== 'oralytics_staging') {
+        await mongoose.connection.close(false);
+        const err = new Error(`[CRITICAL SECURITY VIOLATION] Staging expected database "oralytics_staging" but connected to "${connectedDbName}". Connection terminated.`);
+        console.error(err.message);
+        throw err;
+      }
+    }
+
+    if (isProduction && connectedDbName === 'oralytics_staging') {
+      await mongoose.connection.close(false);
+      const err = new Error('[CRITICAL CONFIGURATION ERROR] Production environment connected to STAGING database "oralytics_staging"! Connection terminated.');
+      console.error(err.message);
+      throw err;
+    }
+
     isConnected = true;
     lastConnectionError = null;
-    console.log(`[DB] Connected successfully to MongoDB. Cluster Host: ${conn.connection.host}, DB: ${conn.connection.name}`);
+    console.log(`[DB] Connected successfully to MongoDB. Cluster Host: ${conn.connection.host}, DB: ${connectedDbName} [Verified ${currentEnv.toUpperCase()}]`);
     return true;
   } catch (err) {
     isConnected = false;
     lastConnectionError = err.message;
 
-    if (isStrictProduction) {
-      console.error(`[CRITICAL] MongoDB Atlas connection FAILED in STRICT PRODUCTION mode: ${err.message}`);
-      console.error('[CRITICAL] Local-file fallback is disabled under REQUIRE_MONGODB=true to prevent data loss on ephemeral storage.');
+    if (err.message && err.message.includes('[CRITICAL')) {
+      // Re-throw critical security / isolation configuration violations so process exits immediately
+      throw err;
+    }
+
+    if (isStrictPersistence) {
+      console.error(`[CRITICAL] MongoDB Atlas connection FAILED in [${currentEnv.toUpperCase()}] mode: ${err.message}`);
+      console.error('[CRITICAL] Local-file fallback is disabled under REQUIRE_MONGODB=true to prevent data loss or environment bleeding.');
     } else {
       console.warn(`[WARNING] MongoDB Atlas connection failed: ${err.message}`);
       console.warn('[WARNING] Running with Local File Database Engine (Offline Degraded Mode). Writes will NOT persist to MongoDB Atlas.');
@@ -79,13 +159,16 @@ const isDbConnected = () => {
 
 const getDbStatus = () => {
   const connected = isDbConnected();
+  const currentEnv = (process.env.APP_ENV || process.env.NODE_ENV || 'development').trim().toLowerCase();
   return {
     connected,
     readyState: mongoose.connection.readyState,
     host: connected ? mongoose.connection.host : null,
-    dbName: connected ? mongoose.connection.name : (process.env.DB_NAME || 'oralytics'),
+    dbName: connected ? mongoose.connection.name : (process.env.DB_NAME || (currentEnv === 'staging' ? 'oralytics_staging' : 'oralytics')),
+    environment: currentEnv,
+    isStaging: currentEnv === 'staging' || (connected && mongoose.connection.name === 'oralytics_staging'),
     storageEngine: connected ? 'MongoDB Atlas' : 'Local File Engine (Offline Degraded)',
-    isProductionCluster: connected,
+    isProductionCluster: connected && currentEnv !== 'staging' && mongoose.connection.name !== 'oralytics_staging',
     degradedMode: !connected,
     lastError: lastConnectionError,
   };
@@ -105,3 +188,4 @@ module.exports = connectDB;
 module.exports.isDbConnected = isDbConnected;
 module.exports.getDbStatus = getDbStatus;
 module.exports.pingDatabase = pingDatabase;
+module.exports.getActiveEnvironment = getActiveEnvironment;

@@ -1,132 +1,323 @@
-const { generateAccessToken, generateRefreshToken } = require('../utils/generateToken');
+const { generateAccessToken, generateRefreshToken, verifyRefreshToken } = require('../utils/generateToken');
 const { successResponse, errorResponse } = require('../utils/apiResponse');
 const User = require('../models/User');
 const dbStore = require('../data/dbStore');
 const { isDbConnected } = require('../config/db');
-const bcrypt = require('bcryptjs');
-const emailService = require('../services/emailService');
 const firebaseAuthService = require('../services/firebaseAuthService');
 
-/**
- * Generate a secure 6-digit numeric verification/reset code
- */
-const generate6DigitCode = () => {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-};
+const EMAIL_ONLY_AUTH_MESSAGE =
+  'Only registered email address and password login via Firebase Authentication is supported.';
+const FIREBASE_MANAGED_PASSWORD_MESSAGE =
+  'Password reset, password update, and email verification are handled by Firebase Authentication.';
+
+function extractIdToken(req) {
+  const bodyToken = req.body && typeof req.body.idToken === 'string' ? req.body.idToken.trim() : '';
+  if (bodyToken) return bodyToken;
+
+  const authHeader = req.headers && typeof req.headers.authorization === 'string'
+    ? req.headers.authorization
+    : '';
+  if (authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return '';
+}
+
+function formatUserResponse(userDoc, fallbackId) {
+  return {
+    id: userDoc._id ? userDoc._id.toString() : (userDoc.id || fallbackId),
+    firebaseUid: userDoc.firebaseUid || undefined,
+    name: userDoc.name,
+    email: userDoc.email,
+    phone: userDoc.phone || '',
+    age: userDoc.age || '25',
+    gender: userDoc.gender || 'Other',
+    isEmailVerified: Boolean(userDoc.isEmailVerified),
+    isPhoneVerified: Boolean(userDoc.isPhoneVerified),
+    oralHealthScore: userDoc.oralHealthScore ?? 78,
+    dentalProfile: userDoc.dentalProfile || {},
+    privacySettings: userDoc.privacySettings || {
+      shareDataWithDentist: true,
+      anonymousAnalytics: true,
+      publicRecoveryStories: false,
+    },
+    createdAt: userDoc.createdAt,
+    updatedAt: userDoc.updatedAt,
+  };
+}
+
+function buildStorageMeta() {
+  return {
+    engine: isDbConnected() ? 'MongoDB Atlas' : 'Local File Engine (Offline Degraded)',
+    isProductionCluster: isDbConnected(),
+    warning: isDbConnected()
+      ? null
+      : 'Operating in degraded offline mode. Data is NOT synced to MongoDB Atlas cluster.',
+  };
+}
+
+async function verifyFirebaseRequest(req, res) {
+  const idToken = extractIdToken(req);
+  if (!idToken) {
+    errorResponse(res, 401, 'Firebase ID token is required.');
+    return null;
+  }
+
+  const tokenResult = await firebaseAuthService.verifyIdToken(idToken);
+  if (!tokenResult || !tokenResult.valid) {
+    const statusCode = tokenResult && tokenResult.statusCode === 403 ? 403 : 401;
+    const reason = tokenResult && tokenResult.reason ? tokenResult.reason : 'INVALID_TOKEN';
+    let message = 'Invalid Firebase authentication token. Please sign in again.';
+    if (reason === 'TOKEN_EXPIRED') {
+      message = 'Your Firebase session has expired. Please sign in again.';
+    } else if (reason === 'TOKEN_REVOKED') {
+      message = 'Your Firebase session has been revoked. Please sign in again.';
+    } else if (reason === 'USER_DISABLED') {
+      message = 'This account has been disabled. Please contact support.';
+    } else if (reason === 'NO_TOKEN') {
+      message = 'Firebase ID token is required.';
+    }
+    errorResponse(res, statusCode, message);
+    return null;
+  }
+
+  if (tokenResult.signInProvider && tokenResult.signInProvider !== 'password') {
+    errorResponse(res, 403, EMAIL_ONLY_AUTH_MESSAGE);
+    return null;
+  }
+
+  const firebaseUid = tokenResult.uid ? String(tokenResult.uid).trim() : '';
+  const verifiedEmail = tokenResult.email ? String(tokenResult.email).trim().toLowerCase() : '';
+  if (!firebaseUid || !verifiedEmail) {
+    errorResponse(res, 401, 'Verified Firebase token must include a valid UID and email address.');
+    return null;
+  }
+
+  // CRITICAL SECURITY GUARD:
+  // Never issue tokens, link existing MongoDB profiles, or create sessions unless email_verified === true.
+  if (tokenResult.emailVerified !== true) {
+    errorResponse(
+      res,
+      403,
+      'Email verification required. Please click the verification link sent to your email address, then refresh to continue.',
+      {
+        code: 'EMAIL_NOT_VERIFIED',
+        emailVerified: false,
+        verificationRequired: true,
+      }
+    );
+    return null;
+  }
+
+  return {
+    firebaseUid,
+    verifiedEmail,
+    emailVerified: true,
+    tokenName: tokenResult.payload && typeof tokenResult.payload.name === 'string'
+      ? tokenResult.payload.name.trim()
+      : '',
+  };
+}
+
+async function resolveOrProvisionUser({
+  firebaseUid,
+  verifiedEmail,
+  emailVerified,
+  tokenName,
+  profileInput = {},
+}) {
+  if (emailVerified !== true) {
+    return {
+      error: {
+        statusCode: 403,
+        message:
+          'Email verification required before linking or accessing an Oralytics profile.',
+        errors: {
+          code: 'EMAIL_NOT_VERIFIED',
+          emailVerified: false,
+          verificationRequired: true,
+        },
+      },
+    };
+  }
+
+  const rawName = typeof profileInput.name === 'string' ? profileInput.name.trim() : '';
+  const rawPhone = typeof profileInput.phone === 'string' ? profileInput.phone.trim().replaceAll(' ', '') : '';
+  const rawAge = typeof profileInput.age === 'string' ? profileInput.age.trim() : '';
+  const rawGender = typeof profileInput.gender === 'string' ? profileInput.gender.trim() : '';
+  const fallbackName = rawName || tokenName || verifiedEmail.split('@')[0] || 'Oralytics User';
+
+  if (isDbConnected()) {
+    let mongoUser = await User.findOne({ firebaseUid });
+
+    if (!mongoUser) {
+      mongoUser = await User.findOne({ email: verifiedEmail });
+    }
+
+    if (mongoUser) {
+      if (mongoUser.firebaseUid && mongoUser.firebaseUid !== firebaseUid) {
+        return {
+          error: {
+            statusCode: 409,
+            message: 'This email address is already linked to another Firebase identity.',
+          },
+        };
+      }
+
+      let dirty = false;
+      if (!mongoUser.firebaseUid) {
+        mongoUser.firebaseUid = firebaseUid;
+        dirty = true;
+      }
+      if (mongoUser.email !== verifiedEmail) {
+        mongoUser.email = verifiedEmail;
+        dirty = true;
+      }
+      if (emailVerified && !mongoUser.isEmailVerified) {
+        mongoUser.isEmailVerified = true;
+        dirty = true;
+      }
+      if ((!mongoUser.name || !mongoUser.name.trim()) && fallbackName) {
+        mongoUser.name = fallbackName;
+        dirty = true;
+      }
+      if ((!mongoUser.phone || !mongoUser.phone.trim()) && rawPhone) {
+        mongoUser.phone = rawPhone;
+        dirty = true;
+      }
+      if (dirty) {
+        await mongoUser.save();
+      }
+      return { user: mongoUser, isNew: false };
+    }
+
+    try {
+      const created = await User.create({
+        firebaseUid,
+        name: fallbackName,
+        email: verifiedEmail,
+        ...(rawPhone ? { phone: rawPhone } : {}),
+        age: rawAge || '25',
+        gender: rawGender || 'Other',
+        isEmailVerified: emailVerified,
+        isPhoneVerified: false,
+      });
+      return { user: created, isNew: true };
+    } catch (createErr) {
+      // Idempotent guard against concurrent duplicate requests
+      if (createErr && createErr.code === 11000) {
+        const racedUser =
+          (await User.findOne({ firebaseUid })) || (await User.findOne({ email: verifiedEmail }));
+        if (racedUser) {
+          if (!racedUser.firebaseUid) {
+            racedUser.firebaseUid = firebaseUid;
+            await racedUser.save();
+          }
+          return { user: racedUser, isNew: false };
+        }
+      }
+      throw createErr;
+    }
+  }
+
+  // Offline / unit-test fallback (dbStore)
+  let localUser = dbStore.findUserByFirebaseUid(firebaseUid);
+  if (!localUser) {
+    localUser = dbStore.findUserByEmailOrPhone(verifiedEmail, '');
+  }
+
+  if (localUser) {
+    if (localUser.firebaseUid && localUser.firebaseUid !== firebaseUid) {
+      return {
+        error: {
+          statusCode: 409,
+          message: 'This email address is already linked to another Firebase identity.',
+        },
+      };
+    }
+    localUser.firebaseUid = firebaseUid;
+    localUser.email = verifiedEmail;
+    localUser.isEmailVerified = Boolean(localUser.isEmailVerified || emailVerified);
+    if ((!localUser.name || !localUser.name.trim()) && fallbackName) {
+      localUser.name = fallbackName;
+    }
+    if ((!localUser.phone || !localUser.phone.trim()) && rawPhone) {
+      localUser.phone = rawPhone;
+    }
+    localUser.updatedAt = new Date().toISOString();
+    dbStore.saveUser(localUser);
+    return { user: localUser, isNew: false };
+  }
+
+  const createdLocal = {
+    id: `user_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    firebaseUid,
+    name: fallbackName,
+    email: verifiedEmail,
+    phone: rawPhone,
+    age: rawAge || '25',
+    gender: rawGender || 'Other',
+    isEmailVerified: emailVerified,
+    isPhoneVerified: false,
+    oralHealthScore: 78,
+    dentalProfile: {},
+    privacySettings: {
+      shareDataWithDentist: true,
+      anonymousAnalytics: true,
+      publicRecoveryStories: false,
+    },
+    createdAt: new Date().toISOString(),
+  };
+  dbStore.saveUser(createdLocal);
+  return { user: createdLocal, isNew: true };
+}
 
 const signup = async (req, res) => {
   try {
-    const { name, email, phone, password, confirmPassword, age, gender } = req.body;
+    const verified = await verifyFirebaseRequest(req, res);
+    if (!verified) return;
 
-    if (!name || name.trim() === '') {
-      return errorResponse(res, 400, 'Full Name is required.');
-    }
-    if (!email || !email.includes('@')) {
-      return errorResponse(res, 400, 'Please enter a valid email address.');
-    }
-    if (!password || password.length < 6) {
-      return errorResponse(res, 400, 'Password must be at least 6 characters.');
-    }
-    if (confirmPassword && password !== confirmPassword) {
-      return errorResponse(res, 400, 'Passwords do not match.');
+    if (process.env.REQUIRE_MONGODB === 'true' && !isDbConnected()) {
+      return errorResponse(
+        res,
+        503,
+        'Database Unavailable: MongoDB Atlas connection required under REQUIRE_MONGODB=true.'
+      );
     }
 
-    const normEmail = email.trim().toLowerCase();
-    const normPhone = phone ? phone.trim().replaceAll(' ', '') : '';
-
-    // Check duplicate user in MongoDB
-    if (isDbConnected()) {
-      const existingMongoUser = await User.findOne({
-        $or: [{ email: normEmail }, ...(normPhone ? [{ phone: normPhone }] : [])]
-      });
-      if (existingMongoUser) {
-        return errorResponse(res, 400, 'An account with this email or phone already exists. Please sign in.');
-      }
-    }
-
-    const existingLocalUser = dbStore.findUserByEmailOrPhone(normEmail, normPhone);
-    if (existingLocalUser) {
-      return errorResponse(res, 400, 'An account with this email already exists. Please sign in.');
-    }
-
-    const verificationCode = generate6DigitCode();
-    const verificationExpires = new Date(Date.now() + 15 * 60 * 1000); // 15-minute expiry
-
-    let createdUserId = 'user_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-    let mongoUserDoc = null;
-
-    // 1. Write to Primary MongoDB Mongoose Database FIRST
-    if (isDbConnected()) {
-      try {
-        mongoUserDoc = await User.create({
-          name: name.trim(),
-          email: normEmail,
-          ...(normPhone ? { phone: normPhone } : {}),
-          password: password, // Mongoose pre-save hook handles bcrypt hashing
-          age: age || '25',
-          gender: gender || 'Other',
-          isEmailVerified: false,
-          isPhoneVerified: false,
-          emailVerificationCode: verificationCode,
-          emailVerificationExpires: verificationExpires,
-        });
-        createdUserId = mongoUserDoc._id.toString();
-      } catch (dbErr) {
-        console.warn("MongoDB User Signup warning:", dbErr.message);
-      }
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
-    const newUserPayload = {
-      id: createdUserId,
-      name: name.trim(),
-      email: normEmail,
-      phone: normPhone,
-      password: hashedPassword,
-      age: age || '25',
-      gender: gender || 'Other',
-      isEmailVerified: false,
-      isPhoneVerified: false,
-      emailVerificationCode: verificationCode,
-      emailVerificationExpires: verificationExpires.toISOString(),
-      createdAt: new Date().toISOString(),
-    };
-
-    // 2. Sync to dbStore JSON database store
-    dbStore.saveUser(newUserPayload);
-
-    // 3. Dispatch real verification email if SMTP is configured
-    const emailResult = await emailService.sendVerificationEmail(normEmail, verificationCode);
-
-    const token = generateAccessToken(createdUserId);
-    const refreshToken = generateRefreshToken(createdUserId);
-
-    return successResponse(res, 201, 'Account created successfully in database', {
-      user: {
-        id: createdUserId,
-        name: newUserPayload.name,
-        email: newUserPayload.email,
-        phone: newUserPayload.phone,
-        age: newUserPayload.age,
-        gender: newUserPayload.gender,
-        isEmailVerified: false,
-        isPhoneVerified: false,
-        createdAt: mongoUserDoc ? mongoUserDoc.createdAt : newUserPayload.createdAt,
-      },
-      storage: {
-        engine: isDbConnected() ? 'MongoDB Atlas' : 'Local File Engine (Offline Degraded)',
-        isProductionCluster: isDbConnected(),
-        warning: isDbConnected() ? null : 'Operating in degraded offline mode. Data is NOT synced to MongoDB Atlas cluster.',
-      },
-      emailSent: emailResult.success,
-      emailMessage: emailResult.success
-        ? 'Verification code sent to your email.'
-        : 'Account created, but verification email could not be sent. SMTP server configuration required in environment.',
-      token,
-      refreshToken,
+    const { name, phone, age, gender } = req.body || {};
+    const resolution = await resolveOrProvisionUser({
+      ...verified,
+      profileInput: { name, phone, age, gender },
     });
+
+    if (resolution.error) {
+      return errorResponse(
+        res,
+        resolution.error.statusCode,
+        resolution.error.message,
+        resolution.error.errors || null
+      );
+    }
+
+    const userRecord = resolution.user;
+    const userId = userRecord._id ? userRecord._id.toString() : userRecord.id;
+    const token = generateAccessToken(userId);
+    const refreshToken = generateRefreshToken(userId);
+
+    return successResponse(
+      res,
+      resolution.isNew ? 201 : 200,
+      resolution.isNew
+        ? 'Account created successfully in database'
+        : 'Existing profile linked and authenticated successfully',
+      {
+        user: formatUserResponse(userRecord, userId),
+        storage: buildStorageMeta(),
+        token,
+        refreshToken,
+      }
+    );
   } catch (err) {
     return errorResponse(res, 500, 'Database registration failed: ' + err.message);
   }
@@ -134,690 +325,124 @@ const signup = async (req, res) => {
 
 const login = async (req, res) => {
   try {
-    const { identifier, password } = req.body;
+    const verified = await verifyFirebaseRequest(req, res);
+    if (!verified) return;
 
-    if (!identifier || !password) {
-      return errorResponse(res, 400, 'Email and password are required.');
+    if (process.env.REQUIRE_MONGODB === 'true' && !isDbConnected()) {
+      return errorResponse(
+        res,
+        503,
+        'Database Unavailable: MongoDB Atlas connection required under REQUIRE_MONGODB=true.'
+      );
     }
 
-    const normInput = identifier.trim().replaceAll(' ', '').toLowerCase();
-    let user = null;
-    let userId = null;
+    const { name, phone, age, gender } = req.body || {};
+    const resolution = await resolveOrProvisionUser({
+      ...verified,
+      profileInput: { name, phone, age, gender },
+    });
 
-    // 1. Try Primary MongoDB Database FIRST
-    if (isDbConnected()) {
-      try {
-        const mongoUser = await User.findOne({
-          $or: [{ email: normInput }, { phone: normInput }]
-        });
-        if (mongoUser) {
-          const isMatch = await mongoUser.matchPassword(password);
-          if (!isMatch) {
-            return errorResponse(res, 401, 'Invalid credentials. Incorrect password.');
-          }
-          user = {
-            id: mongoUser._id.toString(),
-            name: mongoUser.name,
-            email: mongoUser.email,
-            phone: mongoUser.phone,
-            age: mongoUser.age,
-            gender: mongoUser.gender,
-            isEmailVerified: mongoUser.isEmailVerified || false,
-            isPhoneVerified: mongoUser.isPhoneVerified || false,
-            createdAt: mongoUser.createdAt,
-          };
-          userId = mongoUser._id.toString();
-        }
-      } catch (_) {}
+    if (resolution.error) {
+      return errorResponse(
+        res,
+        resolution.error.statusCode,
+        resolution.error.message,
+        resolution.error.errors || null
+      );
     }
 
-    // 2. Fallback to dbStore JSON store if MongoDB not matched or offline
-    if (!user) {
-      const localUser = dbStore.findUserByEmailOrPhone(normInput, normInput);
-      if (localUser) {
-        let isMatch = false;
-        if (localUser.password && (localUser.password.startsWith('$2a$') || localUser.password.startsWith('$2b$'))) {
-          isMatch = await bcrypt.compare(password, localUser.password);
-        } else {
-          isMatch = (localUser.password === password);
-        }
-        if (!isMatch) {
-          return errorResponse(res, 401, 'Invalid credentials. Incorrect password.');
-        }
-        user = {
-          id: localUser.id,
-          name: localUser.name,
-          email: localUser.email,
-          phone: localUser.phone,
-          age: localUser.age,
-          gender: localUser.gender,
-          isEmailVerified: localUser.isEmailVerified || false,
-          isPhoneVerified: localUser.isPhoneVerified || false,
-          createdAt: localUser.createdAt,
-        };
-        userId = localUser.id;
-      }
-    }
-
-    if (!user) {
-      return errorResponse(res, 404, 'Account not found. Please sign up first.');
-    }
-
+    const userRecord = resolution.user;
+    const userId = userRecord._id ? userRecord._id.toString() : userRecord.id;
     const token = generateAccessToken(userId);
     const refreshToken = generateRefreshToken(userId);
 
     return successResponse(res, 200, 'Login successful', {
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        age: user.age,
-        gender: user.gender,
-        isEmailVerified: user.isEmailVerified,
-        isPhoneVerified: user.isPhoneVerified,
-        createdAt: user.createdAt,
-      },
-      storage: {
-        engine: isDbConnected() ? 'MongoDB Atlas' : 'Local File Engine (Offline Degraded)',
-        isProductionCluster: isDbConnected(),
-        warning: isDbConnected() ? null : 'Operating in degraded offline mode. Data is NOT synced to MongoDB Atlas cluster.',
-      },
+      user: formatUserResponse(userRecord, userId),
+      storage: buildStorageMeta(),
       token,
       refreshToken,
     });
   } catch (err) {
-    return errorResponse(res, 500, err.message);
+    return errorResponse(res, 500, 'Authentication failed: ' + err.message);
   }
 };
 
-const sendVerificationEmail = async (req, res) => {
+const unsupportedAuthMethod = async (_req, res) => {
+  return errorResponse(res, 403, EMAIL_ONLY_AUTH_MESSAGE);
+};
+
+const firebaseManagedPasswordEndpoint = async (_req, res) => {
+  return errorResponse(res, 410, FIREBASE_MANAGED_PASSWORD_MESSAGE);
+};
+
+const googleAuth = unsupportedAuthMethod;
+const microsoftAuth = unsupportedAuthMethod;
+const appleAuth = unsupportedAuthMethod;
+const phoneOtpLogin = unsupportedAuthMethod;
+
+const sendVerificationEmail = firebaseManagedPasswordEndpoint;
+const verifyEmailCode = firebaseManagedPasswordEndpoint;
+const forgotPassword = firebaseManagedPasswordEndpoint;
+const verifyResetPasswordCode = firebaseManagedPasswordEndpoint;
+const resetPassword = firebaseManagedPasswordEndpoint;
+const changePassword = firebaseManagedPasswordEndpoint;
+
+const logout = async (_req, res) => {
+  return successResponse(res, 200, 'Logged out successfully.');
+};
+
+const refreshAccessToken = async (req, res) => {
   try {
-    const email = req.body.email || (req.user ? req.user.email : null);
-    if (!email || !email.includes('@')) {
-      return errorResponse(res, 400, 'Valid email address is required.');
+    const { refreshToken } = req.body || {};
+    if (!refreshToken || typeof refreshToken !== 'string' || !refreshToken.trim()) {
+      return errorResponse(res, 400, 'Refresh token is required.');
     }
 
-    const normEmail = email.trim().toLowerCase();
-    let user = null;
-
-    if (isDbConnected()) {
-      user = await User.findOne({ email: normEmail });
-    }
-    if (!user) {
-      user = dbStore.findUserByEmailOrPhone(normEmail, '');
-    }
-
-    if (!user) {
-      return errorResponse(res, 404, 'User account not found with this email.');
-    }
-
-    const verificationCode = generate6DigitCode();
-    const verificationExpires = new Date(Date.now() + 15 * 60 * 1000);
-
-    if (isDbConnected() && user.save) {
-      user.emailVerificationCode = verificationCode;
-      user.emailVerificationExpires = verificationExpires;
-      await user.save();
-    } else {
-      user.emailVerificationCode = verificationCode;
-      user.emailVerificationExpires = verificationExpires.toISOString();
-      dbStore.saveUser(user);
-    }
-
-    const emailResult = await emailService.sendVerificationEmail(normEmail, verificationCode);
-
-    if (emailResult.success) {
-      return successResponse(res, 200, 'Verification code sent successfully to email.', {
-        email: normEmail,
-        emailSent: true,
-      });
-    } else {
-      return successResponse(res, 200, 'Verification code generated on server, but email could not be sent because SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are missing in environment configuration.', {
-        email: normEmail,
-        emailSent: false,
-        reason: emailResult.reason || 'SMTP_NOT_CONFIGURED',
-      });
-    }
-  } catch (err) {
-    return errorResponse(res, 500, 'Failed to process email verification code: ' + err.message);
-  }
-};
-
-const verifyEmailCode = async (req, res) => {
-  try {
-    const { email, code } = req.body;
-    if (!email || !code) {
-      return errorResponse(res, 400, 'Email address and verification code are required.');
-    }
-
-    const normEmail = email.trim().toLowerCase();
-    const normCode = code.toString().trim();
-
-    let user = null;
-    if (isDbConnected()) {
-      user = await User.findOne({ email: normEmail });
-    }
-    if (!user) {
-      user = dbStore.findUserByEmailOrPhone(normEmail, '');
-    }
-
-    if (!user) {
-      return errorResponse(res, 404, 'Account not found for this email address.');
-    }
-
-    if (user.isEmailVerified) {
-      return successResponse(res, 200, 'Email is already verified.', { isEmailVerified: true });
-    }
-
-    const storedCode = user.emailVerificationCode;
-    const storedExpires = user.emailVerificationExpires ? new Date(user.emailVerificationExpires) : null;
-
-    if (!storedCode || storedCode !== normCode) {
-      return errorResponse(res, 400, 'Invalid verification code.');
-    }
-
-    if (storedExpires && storedExpires.getTime() < Date.now()) {
-      return errorResponse(res, 400, 'Verification code has expired. Please request a new code.');
-    }
-
-    // Success! Update MongoDB & dbStore
-    if (isDbConnected() && user.save) {
-      user.isEmailVerified = true;
-      user.emailVerificationCode = null;
-      user.emailVerificationExpires = null;
-      await user.save();
-    } else {
-      user.isEmailVerified = true;
-      user.emailVerificationCode = null;
-      user.emailVerificationExpires = null;
-      dbStore.saveUser(user);
-    }
-
-    return successResponse(res, 200, 'Email verification successful! Your account is verified.', {
-      isEmailVerified: true,
-      email: normEmail,
-    });
-  } catch (err) {
-    return errorResponse(res, 500, 'Email verification failed: ' + err.message);
-  }
-};
-
-const googleAuth = async (req, res) => {
-  const { idToken, email, name } = req.body;
-
-  if (!idToken) {
-    return errorResponse(
-      res,
-      400,
-      'Cryptographically verified Google OAuth idToken is required. Unverified direct email assertions are rejected for security.'
-    );
-  }
-
-  const tokenResult = await verifyFirebaseIdToken(idToken);
-  if (!tokenResult.valid) {
-    return errorResponse(res, 401, `Google token verification failed: ${tokenResult.reason}`);
-  }
-
-  const verifiedEmail = (tokenResult.payload?.email || '').trim().toLowerCase();
-  const verifiedName = tokenResult.payload?.name || name || 'Google User';
-
-  if (!verifiedEmail) {
-    return errorResponse(res, 400, 'Verified email could not be extracted from Google ID token.');
-  }
-
-  let user = null;
-  if (isDbConnected()) {
+    let decoded;
     try {
-      user = await User.findOne({ email: verifiedEmail });
-      if (!user) {
-        const cryptoRandomPass = require('crypto').randomBytes(24).toString('hex');
-        user = await User.create({
-          name: verifiedName,
-          email: verifiedEmail,
-          phone: '',
-          password: cryptoRandomPass,
-          age: '28',
-          gender: 'Non-binary',
-          isEmailVerified: true,
-        });
-      }
-    } catch (_) {}
-  }
-
-  if (!user) {
-    user = dbStore.findUserByEmailOrPhone(verifiedEmail, '');
-    if (!user) {
-      const cryptoRandomPass = require('crypto').randomBytes(24).toString('hex');
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash(cryptoRandomPass, salt);
-      user = {
-        id: 'user_google_' + Date.now(),
-        name: verifiedName,
-        email: verifiedEmail,
-        phone: '',
-        password: hashedPassword,
-        age: '28',
-        gender: 'Non-binary',
-        isEmailVerified: true,
-        createdAt: new Date().toISOString(),
-      };
-      dbStore.saveUser(user);
-    }
-  }
-
-  const userId = user._id ? user._id.toString() : user.id;
-  const token = generateAccessToken(userId);
-  const refreshToken = generateRefreshToken(userId);
-
-  return successResponse(res, 200, 'Google Authentication verified successfully', {
-    user: {
-      id: userId,
-      name: user.name,
-      email: user.email,
-      phone: user.phone || '',
-      age: user.age || '28',
-      gender: user.gender || 'Other',
-      isEmailVerified: true,
-    },
-    token,
-    refreshToken,
-  });
-};
-
-const microsoftAuth = async (req, res) => {
-  try {
-    const { idToken } = req.body || {};
-
-    // 1. Missing ID tokens or direct email/name assertions rejected with HTTP 400
-    if (!idToken || typeof idToken !== 'string' || !idToken.trim()) {
-      return errorResponse(
-        res,
-        400,
-        'Microsoft OAuth requires an active Microsoft Entra / Azure AD client configuration and cryptographic ID token verification. Direct email assertions are rejected.'
-      );
+      decoded = verifyRefreshToken(refreshToken.trim());
+    } catch (_) {
+      return errorResponse(res, 401, 'Invalid or expired refresh token. Please sign in again.');
     }
 
-    const trimmedToken = idToken.trim();
-
-    // 2. Reject malformed tokens safely without throwing an unhandled exception
-    // Check basic JWT string format (three dot-separated segments) without parsing or trusting claims
-    const tokenParts = trimmedToken.split('.');
-    if (tokenParts.length !== 3 || tokenParts.some(part => part.length === 0)) {
-      return errorResponse(
-        res,
-        400,
-        'Malformed Microsoft ID token. Token must be a valid tripartite JWT.'
-      );
+    const userId = decoded && decoded.id ? String(decoded.id) : null;
+    if (!userId) {
+      return errorResponse(res, 401, 'Invalid refresh token payload.');
     }
 
-    // 3. Clear unavailable response when Microsoft integration is unconfigured (HTTP 503)
-    const configuredClientId = (process.env.MICROSOFT_CLIENT_ID || '').trim();
-    const isConfigured = configuredClientId && configuredClientId !== 'your_azure_ad_application_client_id';
-
-    if (!isConfigured) {
-      return errorResponse(
-        res,
-        503,
-        'Microsoft sign-in is currently unavailable: Microsoft Entra application integration is not configured on this server. Please sign in using verified Email & Password or SMS Phone OTP.'
-      );
+    let existingUser = null;
+    if (isDbConnected()) {
+      try {
+        existingUser = await User.findById(userId).select('_id isEmailVerified');
+      } catch (_) {}
+    }
+    if (!existingUser) {
+      existingUser = dbStore.getUserById(userId);
     }
 
-    // 4. In this placeholder phase, even if configured, cryptographic validation is pending
-    return errorResponse(
-      res,
-      501,
-      'Microsoft OAuth token validation is pending Entra tenant configuration. Please sign in using verified Email & Password or SMS Phone OTP.'
-    );
-  } catch (err) {
-    return errorResponse(
-      res,
-      500,
-      'An unexpected error occurred during Microsoft authentication: ' + err.message
-    );
-  }
-};
-
-/**
- * Cryptographically verify Firebase ID token using Firebase Admin SDK or Google OAuth2 tokeninfo service
- */
-const verifyFirebaseIdToken = async (idToken, expectedPhone) => {
-  return firebaseAuthService.verifyIdToken(idToken, expectedPhone);
-};
-
-const phoneOtpLogin = async (req, res) => {
-  const { phone, otp, idToken } = req.body;
-  const isProduction = process.env.NODE_ENV === 'production';
-  const allowMockOtp = process.env.ALLOW_MOCK_OTP === 'true';
-
-  const normPhone = phone ? phone.trim().replaceAll(' ', '') : '';
-  if (!normPhone) {
-    return errorResponse(res, 400, 'Valid phone number is required.');
-  }
-
-  let isVerified = false;
-  let verificationMethod = 'UNKNOWN';
-
-  // 1. Primary: Cryptographic Firebase ID Token verification
-  if (idToken) {
-    const tokenResult = await verifyFirebaseIdToken(idToken, normPhone);
-    if (tokenResult.valid) {
-      isVerified = true;
-      verificationMethod = 'FIREBASE_ID_TOKEN';
-    } else {
-      return errorResponse(res, 401, `Firebase token verification failed: ${tokenResult.reason}`);
+    if (!existingUser) {
+      return errorResponse(res, 401, 'User account associated with this session no longer exists.');
     }
-  }
 
-  // 2. Fallback: Only permitted in non-production environments when ALLOW_MOCK_OTP is explicitly enabled
-  if (!isVerified) {
-    if (isProduction || !allowMockOtp) {
+    if (existingUser.isEmailVerified !== true) {
       return errorResponse(
         res,
         403,
-        'Production phone login requires a cryptographically verified Firebase idToken. Insecure OTP mock verification is disabled in production.'
+        'Email verification required before refreshing session.',
+        { code: 'EMAIL_NOT_VERIFIED', emailVerified: false, verificationRequired: true }
       );
     }
-    if (otp && String(otp).length >= 4) {
-      isVerified = true;
-      verificationMethod = 'DEV_MOCK_OTP';
-    } else {
-      return errorResponse(res, 400, 'Invalid OTP code.');
-    }
-  }
 
-  // Strict persistence guard under REQUIRE_MONGODB=true
-  if (process.env.REQUIRE_MONGODB === 'true' && !isDbConnected()) {
-    return errorResponse(
-      res,
-      503,
-      'Database Unavailable: MongoDB Atlas connection required under REQUIRE_MONGODB=true. Writes halted to prevent ephemeral data loss.'
-    );
-  }
+    const newAccessToken = generateAccessToken(userId);
+    const newRefreshToken = generateRefreshToken(userId);
 
-  let user = null;
-
-  if (isDbConnected()) {
-    try {
-      user = await User.findOne({ phone: normPhone });
-      if (!user) {
-        user = await User.create({
-          name: 'Phone User',
-          email: `${normPhone.replaceAll('+', '')}@oralytics.app`,
-          phone: normPhone,
-          password: 'phone_otp_secure_password',
-          age: '28',
-          gender: 'Other',
-          isPhoneVerified: true,
-        });
-      } else {
-        user.isPhoneVerified = true;
-        await user.save();
-      }
-    } catch (_) {}
-  }
-
-  if (!user) {
-    user = dbStore.findUserByEmailOrPhone('', normPhone);
-    if (!user) {
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash('otp_password', salt);
-      user = {
-        id: 'user_phone_' + Date.now(),
-        name: 'Phone User',
-        email: `${normPhone.replaceAll('+', '')}@oralytics.app`,
-        phone: normPhone,
-        password: hashedPassword,
-        age: '28',
-        gender: 'Other',
-        isPhoneVerified: true,
-        createdAt: new Date().toISOString(),
-      };
-      dbStore.saveUser(user);
-    } else {
-      user.isPhoneVerified = true;
-      dbStore.saveUser(user);
-    }
-  }
-
-  const userId = user._id ? user._id.toString() : user.id;
-  const token = generateAccessToken(userId);
-  const refreshToken = generateRefreshToken(userId);
-
-  return successResponse(res, 200, 'Phone authentication successful', {
-    user: {
-      id: userId,
-      name: user.name,
-      email: user.email,
-      phone: user.phone || normPhone,
-      age: user.age || '28',
-      gender: user.gender || 'Other',
-      isPhoneVerified: true,
-    },
-    verificationMethod,
-    storage: {
-      engine: isDbConnected() ? 'MongoDB Atlas' : 'Local File Engine (Offline Degraded)',
-      isProductionCluster: isDbConnected(),
-    },
-    token,
-    refreshToken,
-  });
-};
-
-const forgotPassword = async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email || !email.includes('@')) {
-      return errorResponse(res, 400, 'Valid email address is required.');
-    }
-
-    const normEmail = email.trim().toLowerCase();
-    let user = null;
-
-    if (isDbConnected()) {
-      user = await User.findOne({ email: normEmail });
-    }
-    if (!user) {
-      user = dbStore.findUserByEmailOrPhone(normEmail, '');
-    }
-
-    if (!user) {
-      return errorResponse(res, 404, 'Account with this email address does not exist.');
-    }
-
-    const resetCode = generate6DigitCode();
-    const resetExpires = new Date(Date.now() + 15 * 60 * 1000);
-
-    if (isDbConnected() && user.save) {
-      user.resetPasswordCode = resetCode;
-      user.resetPasswordExpires = resetExpires;
-      await user.save();
-    } else {
-      user.resetPasswordCode = resetCode;
-      user.resetPasswordExpires = resetExpires.toISOString();
-      dbStore.saveUser(user);
-    }
-
-    const emailResult = await emailService.sendPasswordResetEmail(normEmail, resetCode);
-
-    if (emailResult.success) {
-      return successResponse(res, 200, `Password reset code sent to ${normEmail}.`, {
-        emailSent: true,
-      });
-    } else {
-      return successResponse(res, 200, `Password reset code generated on server, but email could not be sent because SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are missing in environment configuration.`, {
-        emailSent: false,
-        reason: emailResult.reason || 'SMTP_NOT_CONFIGURED',
-      });
-    }
-  } catch (err) {
-    return errorResponse(res, 500, 'Failed to process password reset: ' + err.message);
-  }
-};
-
-const verifyResetPasswordCode = async (req, res) => {
-  try {
-    const { email, code } = req.body;
-    if (!email || !code) {
-      return errorResponse(res, 400, 'Email address and 6-digit reset code are required.');
-    }
-
-    const normEmail = email.trim().toLowerCase();
-    const normCode = code.toString().trim();
-
-    let user = null;
-    if (isDbConnected()) {
-      user = await User.findOne({ email: normEmail });
-    }
-    if (!user) {
-      user = dbStore.findUserByEmailOrPhone(normEmail, '');
-    }
-
-    if (!user) {
-      return errorResponse(res, 404, 'Account not found.');
-    }
-
-    const storedCode = user.resetPasswordCode;
-    const storedExpires = user.resetPasswordExpires ? new Date(user.resetPasswordExpires) : null;
-
-    if (!storedCode || storedCode !== normCode) {
-      return errorResponse(res, 400, 'Invalid reset code.');
-    }
-
-    if (storedExpires && storedExpires.getTime() < Date.now()) {
-      return errorResponse(res, 400, 'Reset code has expired. Please request a new code.');
-    }
-
-    return successResponse(res, 200, 'Reset code verified successfully. You can now enter your new password.', {
-      valid: true,
-      email: normEmail,
+    return successResponse(res, 200, 'Token refreshed successfully', {
+      token: newAccessToken,
+      refreshToken: newRefreshToken,
     });
   } catch (err) {
-    return errorResponse(res, 500, 'Reset code verification failed: ' + err.message);
+    return errorResponse(res, 500, 'Failed to refresh access token: ' + err.message);
   }
-};
-
-const resetPassword = async (req, res) => {
-  try {
-    const { email, code, newPassword } = req.body;
-    if (!email || !newPassword) {
-      return errorResponse(res, 400, 'Email and new password are required.');
-    }
-    if (newPassword.length < 6) {
-      return errorResponse(res, 400, 'Password must be at least 6 characters.');
-    }
-
-    const normEmail = email.trim().toLowerCase();
-    let user = null;
-
-    if (isDbConnected()) {
-      user = await User.findOne({ email: normEmail });
-    }
-    if (!user) {
-      user = dbStore.findUserByEmailOrPhone(normEmail, '');
-    }
-
-    if (!user) {
-      return errorResponse(res, 404, 'Account not found.');
-    }
-
-    if (code) {
-      const storedCode = user.resetPasswordCode;
-      const storedExpires = user.resetPasswordExpires ? new Date(user.resetPasswordExpires) : null;
-      if (!storedCode || storedCode !== code.toString().trim()) {
-        return errorResponse(res, 400, 'Invalid reset code.');
-      }
-      if (storedExpires && storedExpires.getTime() < Date.now()) {
-        return errorResponse(res, 400, 'Reset code has expired. Please request a new code.');
-      }
-    }
-
-    if (isDbConnected() && user.save) {
-      user.password = newPassword; // Pre-save hook hashes password
-      user.resetPasswordCode = null;
-      user.resetPasswordExpires = null;
-      await user.save();
-    } else {
-      const salt = await bcrypt.genSalt(10);
-      user.password = await bcrypt.hash(newPassword, salt);
-      user.resetPasswordCode = null;
-      user.resetPasswordExpires = null;
-      dbStore.saveUser(user);
-    }
-
-    return successResponse(res, 200, 'Password has been reset successfully. Please log in with your new password.');
-  } catch (err) {
-    return errorResponse(res, 500, 'Failed to reset password: ' + err.message);
-  }
-};
-
-const changePassword = async (req, res) => {
-  try {
-    const userId = req.user ? req.user.id : null;
-    if (!userId) {
-      return errorResponse(res, 401, 'Unauthorized request.');
-    }
-
-    const { currentPassword, newPassword, confirmPassword } = req.body;
-
-    if (!currentPassword) {
-      return errorResponse(res, 400, 'Current password is required.');
-    }
-    if (!newPassword || newPassword.length < 6) {
-      return errorResponse(res, 400, 'New password must be at least 6 characters.');
-    }
-    if (confirmPassword && newPassword !== confirmPassword) {
-      return errorResponse(res, 400, 'New password and confirmation password do not match.');
-    }
-    if (currentPassword === newPassword) {
-      return errorResponse(res, 400, 'New password must be different from current password.');
-    }
-
-    let mongoUser = null;
-    if (isDbConnected()) {
-      try {
-        mongoUser = await User.findById(userId);
-      } catch (_) {}
-    }
-
-    let localUser = dbStore.getUserById(userId);
-
-    if (!mongoUser && !localUser) {
-      return errorResponse(res, 404, 'User account not found.');
-    }
-
-    let passwordMatches = false;
-    if (mongoUser) {
-      passwordMatches = await mongoUser.matchPassword(currentPassword);
-    } else if (localUser) {
-      passwordMatches = await bcrypt.compare(currentPassword, localUser.password);
-    }
-
-    if (!passwordMatches) {
-      return errorResponse(res, 400, 'Current password is incorrect.');
-    }
-
-    if (mongoUser) {
-      mongoUser.password = newPassword;
-      await mongoUser.save();
-    }
-
-    if (localUser) {
-      const salt = await bcrypt.genSalt(10);
-      localUser.password = await bcrypt.hash(newPassword, salt);
-      delete localUser.rawPassword;
-      localUser.updatedAt = new Date().toISOString();
-      dbStore.saveUser(localUser);
-    }
-
-    return successResponse(res, 200, 'Password updated successfully in database.');
-  } catch (err) {
-    return errorResponse(res, 500, 'Failed to update password: ' + err.message);
-  }
-};
-
-const logout = async (req, res) => {
-  return successResponse(res, 200, 'Logged out successfully.');
 };
 
 module.exports = {
@@ -827,10 +452,12 @@ module.exports = {
   verifyEmailCode,
   googleAuth,
   microsoftAuth,
+  appleAuth,
   phoneOtpLogin,
   forgotPassword,
   verifyResetPasswordCode,
   resetPassword,
   changePassword,
+  refreshAccessToken,
   logout,
 };
