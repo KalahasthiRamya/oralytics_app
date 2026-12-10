@@ -1,4 +1,6 @@
 const { successResponse, errorResponse } = require('../utils/apiResponse');
+const User = require('../models/User');
+const { isDbConnected } = require('../config/db');
 
 // Default template for demonstration notifications
 const defaultNotificationsTemplate = [
@@ -7,34 +9,52 @@ const defaultNotificationsTemplate = [
   { id: 3, title: 'Weekly Achievement Unlocked', body: 'You completed 14 smoke-free days badge!', time: '1 day ago', read: true },
 ];
 
-// Ephemeral in-memory store isolated by authenticated user ID.
-// LIMITATION NOTICE: Stored strictly in process heap memory for prototype demonstration.
-// This data is NOT persisted to MongoDB Atlas and will reset upon process restart.
+// Ephemeral in-memory store isolated by authenticated user ID for offline/unit-test execution.
 const userNotificationsStore = new Map();
 
-function getUserNotifications(userId) {
+function getUserNotifications(userId, readIds = null) {
   const uid = String(userId);
+  if (Array.isArray(readIds)) {
+    return defaultNotificationsTemplate.map(n => ({
+      ...n,
+      read: readIds.includes(String(n.id)) ? true : n.read,
+    }));
+  }
   if (!userNotificationsStore.has(uid)) {
     userNotificationsStore.set(uid, defaultNotificationsTemplate.map(n => ({ ...n })));
   }
   return userNotificationsStore.get(uid);
 }
 
-const getNotifications = async (req, res) => {
+const getNotifications = (req, res) => {
   try {
     const userId = req.user ? (req.user.id || req.user._id) : null;
     if (!userId) {
       return errorResponse(res, 401, 'Unauthorized request: missing authenticated user identity.');
     }
 
-    const notifications = getUserNotifications(userId);
-    return successResponse(res, 200, 'Notifications retrieved', notifications);
+    if (!isDbConnected()) {
+      const notifications = getUserNotifications(userId);
+      return successResponse(res, 200, 'Notifications retrieved', notifications);
+    }
+
+    return User.findById(userId)
+      .select('notificationReadIds')
+      .then(userDoc => {
+        const readIds = userDoc && Array.isArray(userDoc.notificationReadIds) ? userDoc.notificationReadIds : null;
+        const notifications = getUserNotifications(userId, readIds);
+        return successResponse(res, 200, 'Notifications retrieved', notifications);
+      })
+      .catch(() => {
+        const notifications = getUserNotifications(userId);
+        return successResponse(res, 200, 'Notifications retrieved', notifications);
+      });
   } catch (err) {
     return errorResponse(res, 500, 'Failed to retrieve notifications: ' + err.message);
   }
 };
 
-const markRead = async (req, res) => {
+const markRead = (req, res) => {
   try {
     const userId = req.user ? (req.user.id || req.user._id) : null;
     if (!userId) {
@@ -45,7 +65,14 @@ const markRead = async (req, res) => {
     const updated = userList.map(n => ({ ...n, read: true }));
     userNotificationsStore.set(String(userId), updated);
 
-    return successResponse(res, 200, 'All notifications marked as read', updated);
+    if (!isDbConnected()) {
+      return successResponse(res, 200, 'All notifications marked as read', updated);
+    }
+
+    const allReadIds = updated.map(n => String(n.id));
+    return User.findByIdAndUpdate(userId, { notificationReadIds: allReadIds })
+      .then(() => successResponse(res, 200, 'All notifications marked as read', updated))
+      .catch(() => successResponse(res, 200, 'All notifications marked as read', updated));
   } catch (err) {
     return errorResponse(res, 500, 'Failed to update notifications: ' + err.message);
   }

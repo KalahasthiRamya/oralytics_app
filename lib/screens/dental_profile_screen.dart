@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/user_provider.dart';
 import '../widgets/interactive_tooth_map.dart';
 import '../services/api_service.dart';
 
@@ -10,6 +12,7 @@ class DentalProfileScreen extends StatefulWidget {
 }
 
 class _DentalProfileScreenState extends State<DentalProfileScreen> with TickerProviderStateMixin {
+  Map<int, ToothStatus> _teethStatuses = {};
   int _issuesCount = 0;
   int _saveState = 0; // 0 = Normal, 1 = Loading, 2 = Success
   bool _startTextAnim = false;
@@ -20,14 +23,16 @@ class _DentalProfileScreenState extends State<DentalProfileScreen> with TickerPr
   @override
   void initState() {
     super.initState();
-    
+
     _mapController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1000),
     );
     _mapScale = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(parent: _mapController, curve: Curves.elasticOut)
+      CurvedAnimation(parent: _mapController, curve: Curves.elasticOut),
     );
+
+    _loadRemoteDentalProfile();
 
     Future.delayed(const Duration(milliseconds: 100), () {
       if (mounted) {
@@ -37,46 +42,94 @@ class _DentalProfileScreenState extends State<DentalProfileScreen> with TickerPr
     });
   }
 
+  Future<void> _loadRemoteDentalProfile() async {
+    try {
+      final res = await ApiService.getProfile();
+      if (!mounted) return;
+      final dentalProfile = res['data']?['dentalProfile'];
+      if (dentalProfile is Map) {
+        final rawTeeth = dentalProfile['teethStatuses'];
+        final Map<int, ToothStatus> parsed = {};
+        if (rawTeeth is Map) {
+          rawTeeth.forEach((key, value) {
+            final idx = int.tryParse(key.toString());
+            if (idx != null) {
+              if (value is String) {
+                final match = ToothStatus.values.where((s) => s.name == value);
+                if (match.isNotEmpty && match.first != ToothStatus.healthy) {
+                  parsed[idx] = match.first;
+                }
+              } else if (value is int && value >= 0 && value < ToothStatus.values.length) {
+                final status = ToothStatus.values[value];
+                if (status != ToothStatus.healthy) {
+                  parsed[idx] = status;
+                }
+              }
+            }
+          });
+        }
+        setState(() {
+          _teethStatuses = parsed;
+          _issuesCount = _countIssues(parsed);
+        });
+      }
+    } catch (e) {
+      debugPrint('Failed to load remote dental profile: $e');
+    }
+  }
+
+  int _countIssues(Map<int, ToothStatus> map) {
+    return map.values.where((s) => s == ToothStatus.pain || s == ToothStatus.bleeding).length;
+  }
+
   @override
   void dispose() {
     _mapController.dispose();
     super.dispose();
   }
 
-  void _onToothStatusChanged(int toothId, ToothStatus status) {
+  void _onMapChanged(Map<int, ToothStatus> updatedMap) {
     setState(() {
-      if (status != ToothStatus.healthy && status != ToothStatus.missing) {
-        _issuesCount++;
-      } else if (status == ToothStatus.healthy) {
-        if (_issuesCount > 0) _issuesCount--;
-      }
+      _teethStatuses = updatedMap;
+      _issuesCount = _countIssues(updatedMap);
     });
   }
 
   void _saveClinicalData() async {
     if (_saveState == 0) {
       setState(() => _saveState = 1); // Loading
-      
+
+      final Map<String, String> serializedTeeth = {};
+      _teethStatuses.forEach((toothIdx, status) {
+        if (status != ToothStatus.healthy) {
+          serializedTeeth[toothIdx.toString()] = status.name;
+        }
+      });
+
       final res = await ApiService.saveDentalProfile({
+        'teethStatuses': serializedTeeth,
         'reportedIssuesCount': _issuesCount,
+        'missingTeethCount': _teethStatuses.values.where((s) => s == ToothStatus.missing).length,
         'teethStatusSummary': _issuesCount > 0 ? 'Needs Attention' : 'Healthy',
         'updatedAt': DateTime.now().toIso8601String(),
       });
-      
+
       if (!mounted) return;
 
       if (res['success'] == true) {
+        await context.read<UserProvider>().fetchProfile();
+        if (!mounted) return;
         setState(() => _saveState = 2); // Success
         await Future.delayed(const Duration(milliseconds: 800));
-        
+
         if (mounted) {
           Navigator.of(context).pop();
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                _issuesCount > 0 
-                  ? 'Saved! Our AI will analyze your $_issuesCount reported issue(s).'
-                  : 'Saved! Your teeth are looking healthy.'
+                _issuesCount > 0
+                    ? 'Saved! Our AI will analyze your $_issuesCount reported issue(s).'
+                    : 'Saved! Your teeth map has been persisted.',
               ),
               backgroundColor: Theme.of(context).colorScheme.primary,
             ),
@@ -127,7 +180,9 @@ class _DentalProfileScreenState extends State<DentalProfileScreen> with TickerPr
               child: ScaleTransition(
                 scale: _mapScale,
                 child: InteractiveToothMap(
-                  onToothStatusChanged: _onToothStatusChanged,
+                  userId: context.watch<UserProvider>().uid,
+                  initialStatuses: _teethStatuses,
+                  onMapChanged: _onMapChanged,
                 ),
               ),
             ),

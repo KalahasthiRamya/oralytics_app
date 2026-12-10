@@ -124,21 +124,23 @@ void main() {
   });
 
   group('ApiService Network Failure & Dummy Token Prevention Tests', () {
-    final originalHttpOverrides = HttpOverrides.current;
-
     setUp(() {
-      HttpOverrides.global = null;
       SharedPreferences.setMockInitialValues({});
+      ApiService.debugCandidateBaseUrlsOverride = ['http://127.0.0.1:59999/api'];
+      ApiService.debugHttpClientOverride = MockTestHttpClient((req) async {
+        throw const SocketException('Simulated offline network');
+      });
     });
 
     tearDownAll(() {
-      HttpOverrides.global = originalHttpOverrides;
+      ApiService.debugCandidateBaseUrlsOverride = null;
+      ApiService.debugHttpClientOverride = null;
     });
 
     test('ApiService.login returns 503 failure and never persists dummy token when offline', () async {
       final prefs = await SharedPreferences.getInstance();
 
-      final result = await ApiService.login('test@oralytics.app', 'TestPassword123!');
+      final result = await ApiService.login('mock_firebase_id_token_offline');
 
       expect(result['success'], isFalse);
       expect(result['statusCode'], 503);
@@ -166,13 +168,10 @@ void main() {
       expect(prefs.getString('access_token'), isNull);
     });
 
-    test('ApiService.loginWithPhoneOtp returns 503 failure and never persists dummy token when offline', () async {
+    test('ApiService.login returns 503 failure and never persists dummy token when offline', () async {
       final prefs = await SharedPreferences.getInstance();
 
-      final result = await ApiService.loginWithPhoneOtp(
-        phone: '+15551234567',
-        otp: '123456',
-      );
+      final result = await ApiService.login('mock_firebase_id_token_offline');
 
       expect(result['success'], isFalse);
       expect(result['statusCode'], 503);
@@ -2135,8 +2134,8 @@ void main() {
     });
   });
 
-  group('DEF-09: Microsoft OAuth Placeholder Security Remediation Regression Tests', () {
-    testWidgets('Microsoft button on LoginScreen opens configuration guidance dialog', (tester) async {
+  group('DEF-09: Email-Only Authentication Policy Regression Tests', () {
+    testWidgets('LoginScreen exposes only Email & Password authentication and no Phone, OTP, or Social login controls', (tester) async {
       tester.binding.setSurfaceSize(const Size(1200, 1000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       SharedPreferences.setMockInitialValues({});
@@ -2146,179 +2145,72 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      final msButton = find.widgetWithText(OutlinedButton, 'Microsoft');
-      expect(msButton, findsOneWidget);
-
-      await tester.ensureVisible(msButton);
-      await tester.tap(msButton);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.text('Microsoft Sign-In'), findsOneWidget);
-      expect(
-        find.textContaining('Microsoft Sign-In is currently unavailable because Microsoft Entra ID application integration is not configured on this system.'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('To protect your health records and prevent unauthorized account access, unverified claims are blocked.'),
-        findsOneWidget,
-      );
-      expect(find.text('Cancel'), findsOneWidget);
-      expect(find.text('Use Email & Password'), findsOneWidget);
-
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('Dismissing Microsoft guidance dialog with Cancel preserves unauthenticated state without error', (tester) async {
-      tester.binding.setSurfaceSize(const Size(1200, 1000));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-
-      await tester.pumpWidget(createLoginTestWidget(prefs: prefs));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      final msButton = find.widgetWithText(OutlinedButton, 'Microsoft');
-      await tester.ensureVisible(msButton);
-      await tester.tap(msButton);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.text('Microsoft Sign-In'), findsOneWidget);
-
-      final cancelBtn = find.text('Cancel');
-      await tester.tap(cancelBtn);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.text('Microsoft Sign-In'), findsNothing);
-      expect(prefs.getBool('isLoggedIn'), isNot(true));
-      expect(prefs.containsKey('access_token'), isFalse);
-
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('Dismissing Microsoft guidance dialog with Use Email & Password directs user to password fields', (tester) async {
-      tester.binding.setSurfaceSize(const Size(1200, 1000));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-
-      await tester.pumpWidget(createLoginTestWidget(prefs: prefs));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      final msButton = find.widgetWithText(OutlinedButton, 'Microsoft');
-      await tester.ensureVisible(msButton);
-      await tester.tap(msButton);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      final emailLoginBtn = find.text('Use Email & Password');
-      await tester.tap(emailLoginBtn);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.text('Microsoft Sign-In'), findsNothing);
       expect(find.text('Email Address'), findsOneWidget);
-      expect(prefs.getBool('isLoggedIn'), isNot(true));
-      expect(prefs.containsKey('access_token'), isFalse);
+      expect(find.text('Password'), findsOneWidget);
+      expect(find.text('Sign In'), findsOneWidget);
+      expect(find.text('Forgot Password?'), findsOneWidget);
+      expect(find.text('Don\'t have an account? Sign Up'), findsOneWidget);
+
+      expect(find.text('Phone / OTP'), findsNothing);
+      expect(find.text('Send 6-Digit SMS Code'), findsNothing);
+      expect(find.text('Google'), findsNothing);
+      expect(find.text('Microsoft'), findsNothing);
+      expect(find.text('Apple'), findsNothing);
+      expect(find.text('OR SOCIAL LOGIN'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
     });
 
-    test('ApiService.microsoftLogin rejects missing ID token with status 400', () async {
-      final res = await ApiService.microsoftLogin();
-      expect(res['success'], isFalse);
-      expect(res['statusCode'], 400);
-      expect(res['message'], contains('requires an ID token'));
-    });
-
-    test('ApiService.microsoftLogin rejects direct email/name assertions and malformed tokens without network call', () async {
-      final res = await ApiService.microsoftLogin('victim@outlook.com', 'Fake Victim');
-      expect(res['success'], isFalse);
-      expect(res['statusCode'], 400);
-      expect(res['message'], contains('Malformed Microsoft ID token'));
-      expect(res['message'], contains('Direct identity claims are rejected'));
-    });
-
-    test('Backend authController rejects direct email/name assertions without idToken (HTTP 400)', () async {
+    test('Backend authController rejects phoneOtpLogin, googleAuth, microsoftAuth, and appleAuth with HTTP 403 and creates no users', () async {
       final script = '''
-        const { microsoftAuth } = require('./backend/controllers/authController');
-        let statusCode = 0;
-        let responseBody = null;
-        const mockRes = {
-          status: (code) => { statusCode = code; return mockRes; },
-          json: (body) => { responseBody = body; return body; }
-        };
-
-        microsoftAuth({ body: { email: 'victim@outlook.com', name: 'Victim' } }, mockRes);
-        if (statusCode !== 400 || !responseBody.message.includes('cryptographic ID token verification')) {
-          console.error('Failed: direct email claim was not rejected with 400:', statusCode, responseBody);
-          process.exit(1);
-        }
-        console.log('SUCCESS');
-        process.exit(0);
-      ''';
-
-      final result = await Process.run('node', ['-e', script], workingDirectory: Directory.current.path);
-      expect(result.exitCode, 0, reason: result.stderr.toString());
-    });
-
-    test('Backend authController safely rejects malformed ID tokens (HTTP 400)', () async {
-      final script = '''
-        const { microsoftAuth } = require('./backend/controllers/authController');
-        let statusCode = 0;
-        let responseBody = null;
-        const mockRes = {
-          status: (code) => { statusCode = code; return mockRes; },
-          json: (body) => { responseBody = body; return body; }
-        };
-
-        microsoftAuth({ body: { idToken: 'not_a_valid_jwt_token' } }, mockRes);
-        if (statusCode !== 400 || !responseBody.message.includes('Malformed Microsoft ID token')) {
-          console.error('Failed: malformed token was not rejected with 400:', statusCode, responseBody);
-          process.exit(1);
-        }
-        console.log('SUCCESS');
-        process.exit(0);
-      ''';
-
-      final result = await Process.run('node', ['-e', script], workingDirectory: Directory.current.path);
-      expect(result.exitCode, 0, reason: result.stderr.toString());
-    });
-
-    test('Backend authController returns HTTP 503 when Microsoft Entra integration is unconfigured', () async {
-      final script = '''
-        const { microsoftAuth } = require('./backend/controllers/authController');
-        delete process.env.MICROSOFT_CLIENT_ID;
-        let statusCode = 0;
-        let responseBody = null;
-        const mockRes = {
-          status: (code) => { statusCode = code; return mockRes; },
-          json: (body) => { responseBody = body; return body; }
-        };
-
-        microsoftAuth({ body: { idToken: 'fake.header.payload' } }, mockRes);
-        if (statusCode !== 503 || !responseBody.message.includes('Microsoft sign-in is currently unavailable')) {
-          console.error('Failed: unconfigured integration should return 503:', statusCode, responseBody);
-          process.exit(1);
-        }
-        console.log('SUCCESS');
-        process.exit(0);
-      ''';
-
-      final result = await Process.run('node', ['-e', script], workingDirectory: Directory.current.path);
-      expect(result.exitCode, 0, reason: result.stderr.toString());
-    });
-
-    test('Backend authController never creates or authenticates user from unverified claims', () async {
-      final script = '''
-        const { microsoftAuth } = require('./backend/controllers/authController');
+        const {
+          googleAuth,
+          microsoftAuth,
+          appleAuth,
+          phoneOtpLogin,
+        } = require('./backend/controllers/authController');
         const dbStore = require('./backend/data/dbStore');
         const initialUserCount = dbStore.getUsers().length;
 
+        const run = async () => {
+          for (const handler of [googleAuth, microsoftAuth, appleAuth, phoneOtpLogin]) {
+            let statusCode = 0;
+            let responseBody = null;
+            const mockRes = {
+              status: (code) => { statusCode = code; return mockRes; },
+              json: (body) => { responseBody = body; return body; }
+            };
+            await handler({
+              body: {
+                phone: '+15550109901',
+                otp: '123456',
+                email: 'unauthorized_attacker@outlook.com',
+                idToken: 'fake.header.payload'
+              }
+            }, mockRes);
+            if (statusCode !== 403 || !responseBody || responseBody.success !== false) {
+              console.error('Failed: disabled auth handler did not return 403:', statusCode, responseBody);
+              process.exit(1);
+            }
+          }
+
+          const finalUserCount = dbStore.getUsers().length;
+          if (finalUserCount !== initialUserCount) {
+            console.error('Security violation: user count changed from ' + initialUserCount + ' to ' + finalUserCount);
+            process.exit(2);
+          }
+          console.log('SUCCESS');
+        };
+        run().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(3); });
+      ''';
+
+      final result = await Process.run('node', ['-e', script], workingDirectory: Directory.current.path);
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+    });
+
+    test('Backend authController.login rejects missing Firebase ID token with HTTP 401', () async {
+      final script = '''
+        const { login } = require('./backend/controllers/authController');
         let statusCode = 0;
         let responseBody = null;
         const mockRes = {
@@ -2326,27 +2218,16 @@ void main() {
           json: (body) => { responseBody = body; return body; }
         };
 
-        // Try direct email
-        microsoftAuth({ body: { email: 'unauthorized_attacker@outlook.com', name: 'Attacker' } }, mockRes);
-        // Try malformed token
-        microsoftAuth({ body: { idToken: 'malformed_token' } }, mockRes);
-        // Try unverified tripartite string
-        microsoftAuth({ body: { idToken: 'fake.id.token' } }, mockRes);
-
-        const finalUserCount = dbStore.getUsers().length;
-        if (finalUserCount !== initialUserCount) {
-          console.error('Security violation: user count changed from ' + initialUserCount + ' to ' + finalUserCount);
-          process.exit(1);
-        }
-
-        const attacker = dbStore.findUserByEmailOrPhone('unauthorized_attacker@outlook.com', '');
-        if (attacker) {
-          console.error('Security violation: attacker user was saved to dbStore');
-          process.exit(2);
-        }
-
-        console.log('SUCCESS');
-        process.exit(0);
+        login({ body: { identifier: '+919876543210', password: 'SomePassword123!' } }, mockRes)
+          .then(() => {
+            if (statusCode !== 401 || !responseBody || responseBody.success !== false) {
+              console.error('Failed: missing Firebase ID token was not rejected with 401:', statusCode, responseBody);
+              process.exit(1);
+            }
+            console.log('SUCCESS');
+            process.exit(0);
+          })
+          .catch((e) => { console.error(e); process.exit(2); });
       ''';
 
       final result = await Process.run('node', ['-e', script], workingDirectory: Directory.current.path);
@@ -2514,6 +2395,60 @@ class FakeHealthProvider extends ChangeNotifier implements HealthProvider {
 
   @override
   bool get nightBrushed => niteBrush;
+
+  @override
+  int get alcoholFreeDays => 0;
+
+  @override
+  int get hydrationStreak => 0;
+
+  @override
+  double get moneySaved => 0.0;
+
+  @override
+  String? get activeUserId => null;
+
+  @override
+  Map<String, dynamic>? get riskBreakdown => null;
+
+  @override
+  String? get aiSummaryText => null;
+
+  @override
+  String? get aiSource => null;
+
+  @override
+  bool get isMachineLearning => false;
+
+  @override
+  List<Map<String, dynamic>> get aiDailyGoals => const [];
+
+  @override
+  List<String> get aiInsights => const [];
+
+  @override
+  Map<String, dynamic>? get smokingRecovery => null;
+
+  @override
+  Map<String, dynamic>? get alcoholRecovery => null;
+
+  @override
+  Map<String, dynamic>? get weeklyReport => null;
+
+  @override
+  Future<void> fetchWeeklyReport() async {}
+
+  @override
+  Future<void> fetchRecoveryData() async {}
+
+  @override
+  Future<void> fetchAIAnalysis() async {}
+
+  @override
+  Future<void> fetchAIRecommendations() async {}
+
+  @override
+  Future<void> fetchNotifications() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

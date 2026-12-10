@@ -15,11 +15,10 @@ const healthAssessmentSchema = new mongoose.Schema({
   oralSymptoms: [{ type: String }],
   toothStainingLevel: { type: String, default: 'Mild Stains' },
   oralHealthScore: { type: Number, default: 85 },
-  riskBreakdown: {
-    gumBleedingRisk: { type: Number, default: 45 },
-    enamelStainRisk: { type: Number, default: 65 },
-    dryMouthRisk: { type: Number, default: 30 },
-  },
+  riskBreakdown: { type: mongoose.Schema.Types.Mixed, default: {} },
+  summaryText: { type: String },
+  source: { type: String, default: 'clinical-fallback-engine' },
+  isMachineLearning: { type: Boolean, default: false },
 }, { timestamps: true });
 
 module.exports = mongoose.models.HealthAssessment || mongoose.model('HealthAssessment', healthAssessmentSchema);

@@ -14,6 +14,12 @@ class UserProvider with ChangeNotifier {
   String _gender = 'Non-binary';
   String _uid = '';
   String? _avatarPath;
+  Map<String, dynamic> _dentalProfile = {};
+  Map<String, bool> _privacySettings = {
+    'shareDataWithDentist': true,
+    'anonymousAnalytics': true,
+    'publicRecoveryStories': false,
+  };
   
   // Auth State
   bool _isLoggedIn = false;
@@ -29,6 +35,14 @@ class UserProvider with ChangeNotifier {
   UserProvider(this.prefs) {
     _invalidateLegacyDummySessions();
     _isLoggedIn = prefs.getBool('isLoggedIn') ?? false;
+    if (FirebaseService.isInitialized &&
+        FirebaseService.hasActiveAuthUser &&
+        !FirebaseService.isCurrentUserEmailVerified) {
+      _isLoggedIn = false;
+      prefs.setBool('isLoggedIn', false);
+      prefs.remove('access_token');
+      prefs.remove('refresh_token');
+    }
     _wantsToWhitenTeeth = prefs.getBool('wantsToWhitenTeeth') ?? false;
     _wantsToReduceBleeding = prefs.getBool('wantsToReduceBleeding') ?? true;
     _selectedLanguage = prefs.getString('user_language') ?? 'English';
@@ -51,6 +65,7 @@ class UserProvider with ChangeNotifier {
     final token = prefs.getString('access_token');
     if (token == 'offline_session_token' || token == 'offline_phone_token') {
       prefs.remove('access_token');
+      prefs.remove('refresh_token');
       prefs.setBool('isLoggedIn', false);
       _isLoggedIn = false;
     }
@@ -91,6 +106,17 @@ class UserProvider with ChangeNotifier {
         if (serverData['id'] != null || serverData['_id'] != null) {
           _uid = (serverData['id'] ?? serverData['_id']).toString();
         }
+        if (serverData['dentalProfile'] is Map) {
+          _dentalProfile = Map<String, dynamic>.from(serverData['dentalProfile'] as Map);
+        }
+        if (serverData['privacySettings'] is Map) {
+          final ps = serverData['privacySettings'] as Map;
+          _privacySettings = {
+            'shareDataWithDentist': ps['shareDataWithDentist'] is bool ? ps['shareDataWithDentist'] as bool : true,
+            'anonymousAnalytics': ps['anonymousAnalytics'] is bool ? ps['anonymousAnalytics'] as bool : true,
+            'publicRecoveryStories': ps['publicRecoveryStories'] is bool ? ps['publicRecoveryStories'] as bool : false,
+          };
+        }
         _saveLocalProfile();
         _syncToFirebase();
         notifyListeners();
@@ -123,6 +149,7 @@ class UserProvider with ChangeNotifier {
     prefs.remove('user_uid');
     prefs.remove('user_avatar_path');
     prefs.remove('access_token');
+    prefs.remove('refresh_token');
     
     _name = 'New User';
     _email = 'user@oralytics.app';
@@ -131,6 +158,12 @@ class UserProvider with ChangeNotifier {
     _gender = 'Other';
     _uid = '';
     _avatarPath = null;
+    _dentalProfile = {};
+    _privacySettings = {
+      'shareDataWithDentist': true,
+      'anonymousAnalytics': true,
+      'publicRecoveryStories': false,
+    };
   }
 
   void _syncToFirebase() {
@@ -154,6 +187,8 @@ class UserProvider with ChangeNotifier {
   String get gender => _gender;
   String get uid => _uid;
   String? get avatarPath => _avatarPath;
+  Map<String, dynamic> get dentalProfile => Map.unmodifiable(_dentalProfile);
+  Map<String, bool> get privacySettings => Map.unmodifiable(_privacySettings);
   
   bool get isLoggedIn => _isLoggedIn;
   bool get wantsToWhitenTeeth => _wantsToWhitenTeeth;
@@ -180,6 +215,8 @@ class UserProvider with ChangeNotifier {
     await prefs.setBool('isLoggedIn', value);
     if (!value) {
       _clearLocalProfile();
+      await ApiService.logout();
+      await FirebaseService.signOut();
     }
     notifyListeners();
   }
@@ -196,76 +233,103 @@ class UserProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<Map<String, dynamic>> loginWithCredentials(String identifier, String password) async {
-    final result = await ApiService.login(identifier, password);
-
+  Future<Map<String, dynamic>> _completeBackendSession(
+    Map<String, dynamic> result,
+    String fallbackEmail, {
+    String? fallbackName,
+    String? fallbackPhone,
+    String? fallbackAge,
+    String? fallbackGender,
+  }) async {
     if (result['success'] == true) {
       final userData = result['data']?['user'] ?? result['data'];
       if (userData != null) {
-        _name = userData['name'] ?? _name;
-        _email = userData['email'] ?? _email;
-        _phone = userData['phone'] ?? _phone;
-        _age = userData['age'] ?? _age;
-        _gender = userData['gender'] ?? _gender;
+        _name = userData['name'] ?? fallbackName ?? _name;
+        _email = userData['email'] ?? fallbackEmail;
+        _phone = userData['phone'] ?? fallbackPhone ?? _phone;
+        _age = userData['age'] ?? fallbackAge ?? _age;
+        _gender = userData['gender'] ?? fallbackGender ?? _gender;
         _uid = (userData['id'] ?? userData['_id'] ?? _email).toString();
-        _saveLocalProfile();
-        _syncToFirebase();
+      } else {
+        if (fallbackName != null && fallbackName.isNotEmpty) _name = fallbackName;
+        _email = fallbackEmail;
+        if (fallbackPhone != null) _phone = fallbackPhone;
+        if (fallbackAge != null) _age = fallbackAge;
+        if (fallbackGender != null) _gender = fallbackGender;
+        _uid = fallbackEmail.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
       }
+      _saveLocalProfile();
+      _syncToFirebase();
+
       _isLoggedIn = true;
       await prefs.setBool('isLoggedIn', true);
       await fetchProfile();
       notifyListeners();
-      return {'success': true, 'message': 'Login successful'};
-    } else {
-      _isLoggedIn = false;
-      await prefs.setBool('isLoggedIn', false);
-      notifyListeners();
+      return {'success': true, 'message': result['message'] ?? 'Authenticated successfully'};
+    }
+
+    _isLoggedIn = false;
+    await prefs.setBool('isLoggedIn', false);
+    notifyListeners();
+
+    if (result['statusCode'] == 403) {
       return {
         'success': false,
-        'statusCode': result['statusCode'],
-        'message': result['message'] ?? 'Login failed',
+        'verificationRequired': true,
+        'code': 'email-not-verified',
+        'statusCode': 403,
+        'email': fallbackEmail,
+        'message': result['message'] ??
+            FirebaseService.mapAuthErrorMessage('email-not-verified'),
       };
     }
+
+    return {
+      'success': false,
+      'statusCode': result['statusCode'],
+      'message': result['message'] ?? 'Authentication failed',
+    };
   }
 
-  Future<Map<String, dynamic>> loginWithPhoneOtp({
-    required String phone,
-    String? idToken,
-    String? otp,
-  }) async {
-    final result = await ApiService.loginWithPhoneOtp(
-      phone: phone,
-      idToken: idToken,
-      otp: otp,
+  Future<Map<String, dynamic>> loginWithCredentials(String email, String password) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    final fbResult = await FirebaseService.signInWithEmailAndPassword(
+      email: normalizedEmail,
+      password: password,
     );
 
-    if (result['success'] == true) {
-      final userData = result['data']?['user'] ?? result['data'];
-      if (userData != null) {
-        _name = userData['name'] ?? _name;
-        _email = userData['email'] ?? _email;
-        _phone = userData['phone'] ?? _phone;
-        _age = userData['age'] ?? _age;
-        _gender = userData['gender'] ?? _gender;
-        _uid = (userData['id'] ?? userData['_id'] ?? _phone).toString();
-        _saveLocalProfile();
-        _syncToFirebase();
-      }
-      _isLoggedIn = true;
-      await prefs.setBool('isLoggedIn', true);
-      await fetchProfile();
-      notifyListeners();
-      return {'success': true, 'message': 'Phone login successful'};
-    } else {
+    if (fbResult['success'] != true) {
       _isLoggedIn = false;
       await prefs.setBool('isLoggedIn', false);
       notifyListeners();
       return {
         'success': false,
-        'statusCode': result['statusCode'],
-        'message': result['message'] ?? 'Phone login failed',
+        'code': fbResult['code'],
+        'statusCode': fbResult['code'] == 'user-not-found' ? 404 : 401,
+        'message': fbResult['message'] ?? 'Authentication failed.',
       };
     }
+
+    if (fbResult['emailVerified'] != true) {
+      _isLoggedIn = false;
+      await prefs.setBool('isLoggedIn', false);
+      notifyListeners();
+      return {
+        'success': false,
+        'verificationRequired': true,
+        'code': 'email-not-verified',
+        'statusCode': 403,
+        'email': fbResult['email'] ?? normalizedEmail,
+        'message': FirebaseService.mapAuthErrorMessage('email-not-verified'),
+      };
+    }
+
+    final idToken = (fbResult['idToken'] ?? '').toString();
+    final result = await ApiService.login(idToken);
+    if (result['success'] != true && result['statusCode'] != 403) {
+      await FirebaseService.signOut();
+    }
+    return _completeBackendSession(result, normalizedEmail);
   }
 
   Future<Map<String, dynamic>> registerUser({
@@ -277,50 +341,104 @@ class UserProvider with ChangeNotifier {
     String? age,
     String? gender,
   }) async {
-    final result = await ApiService.signup({
-      'name': name,
-      'email': email,
-      'phone': phone,
-      'password': password,
-      'confirmPassword': confirmPassword,
-      'age': age ?? '25',
-      'gender': gender ?? 'Other',
-    });
+    final normalizedEmail = email.trim().toLowerCase();
+    final fbResult = await FirebaseService.signUpWithEmailAndPassword(
+      email: normalizedEmail,
+      password: password,
+    );
 
-    if (result['success'] == true) {
-      _name = name;
-      _email = email;
-      _phone = phone;
-      if (age != null) _age = age;
-      if (gender != null) _gender = gender;
-      
-      final userData = result['data']?['user'] ?? result['data'];
-      if (userData != null && (userData['id'] != null || userData['_id'] != null)) {
-        _uid = (userData['id'] ?? userData['_id']).toString();
-      } else {
-        _uid = email.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-      }
-      
-
-
-      _saveLocalProfile();
-      _syncToFirebase();
-
-      _isLoggedIn = true;
-      await prefs.setBool('isLoggedIn', true);
-      await fetchProfile();
-      notifyListeners();
-      return {'success': true, 'message': 'Account created successfully'};
-    } else {
+    if (fbResult['success'] != true) {
       _isLoggedIn = false;
       await prefs.setBool('isLoggedIn', false);
       notifyListeners();
       return {
         'success': false,
-        'statusCode': result['statusCode'],
-        'message': result['message'] ?? 'Registration failed',
+        'code': fbResult['code'],
+        'statusCode': 400,
+        'message': fbResult['message'] ?? 'Registration failed',
       };
     }
+
+    if (fbResult['emailVerified'] != true) {
+      _isLoggedIn = false;
+      await prefs.setBool('isLoggedIn', false);
+      notifyListeners();
+      return {
+        'success': false,
+        'verificationRequired': true,
+        'verificationEmailSent': fbResult['verificationEmailSent'] == true,
+        'code': 'email-not-verified',
+        'statusCode': 403,
+        'email': fbResult['email'] ?? normalizedEmail,
+        'message': FirebaseService.mapAuthErrorMessage('email-not-verified'),
+      };
+    }
+
+    final idToken = (fbResult['idToken'] ?? '').toString();
+    final result = await ApiService.signup({
+      'idToken': idToken,
+      'name': name.trim(),
+      'phone': phone.trim(),
+      'age': age ?? '25',
+      'gender': gender ?? 'Other',
+    });
+    if (result['success'] != true && result['statusCode'] != 403) {
+      await FirebaseService.signOut();
+    }
+    return _completeBackendSession(
+      result,
+      normalizedEmail,
+      fallbackName: name.trim(),
+      fallbackPhone: phone.trim(),
+      fallbackAge: age ?? '25',
+      fallbackGender: gender ?? 'Other',
+    );
+  }
+
+  /// Reloads Firebase user state, obtains a fresh ID token, and completes backend authentication once verified.
+  Future<Map<String, dynamic>> completeEmailVerification({
+    required bool isSignup,
+    String? name,
+    String? phone,
+    String? age,
+    String? gender,
+  }) async {
+    final reloadResult = await FirebaseService.reloadAndGetVerifiedToken();
+    if (reloadResult['success'] != true) {
+      return {
+        'success': false,
+        'code': reloadResult['code'],
+        'message': reloadResult['message'] ??
+            FirebaseService.mapAuthErrorMessage('email-not-verified'),
+      };
+    }
+
+    final idToken = (reloadResult['idToken'] ?? '').toString();
+    final verifiedEmail =
+        (reloadResult['email'] ?? _email).toString().trim().toLowerCase();
+
+    final result = isSignup
+        ? await ApiService.signup({
+            'idToken': idToken,
+            if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+            if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+            'age': age ?? '25',
+            'gender': gender ?? 'Other',
+          })
+        : await ApiService.login(idToken);
+
+    return _completeBackendSession(
+      result,
+      verifiedEmail,
+      fallbackName: name?.trim(),
+      fallbackPhone: phone?.trim(),
+      fallbackAge: age,
+      fallbackGender: gender,
+    );
+  }
+
+  Future<Map<String, dynamic>> resendVerificationEmail() async {
+    return FirebaseService.sendVerificationEmail();
   }
 
   Future<void> logout() async {

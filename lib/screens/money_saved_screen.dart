@@ -13,17 +13,17 @@ class _MoneySavedScreenState extends State<MoneySavedScreen> {
   // Slider represents months in the future. 1 to 120 (10 years)
   double _projectedMonths = 12.0; 
   
-  final double _dailySavings = 120.0; // 5 cigs * ₹24
+  final double _dailySavings = 4.0; // Estimated daily tobacco/alcohol savings in USD
 
   String _formatCurrency(double amount) {
     String s = amount.toStringAsFixed(2);
     if (amount >= 1000) {
-      int commaIndex = s.length - 6; 
+      int commaIndex = s.length - 6;
       if (commaIndex > 0) {
         s = '${s.substring(0, commaIndex)},${s.substring(commaIndex)}';
       }
     }
-    return '₹$s';
+    return '\$$s';
   }
 
   String _getRewardTitle(double amount) {
@@ -48,7 +48,7 @@ class _MoneySavedScreenState extends State<MoneySavedScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final healthProvider = context.watch<HealthProvider>();
-    final double actualCurrentSavings = healthProvider.moneySaved > 0 ? healthProvider.moneySaved : 1050.0;
+    final double actualCurrentSavings = healthProvider.moneySaved;
     
     // Calculate projected amount
     final double projectedAmount = actualCurrentSavings + (_projectedMonths * 30 * _dailySavings);

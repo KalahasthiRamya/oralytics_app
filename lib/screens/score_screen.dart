@@ -31,6 +31,24 @@ class _ScoreScreenState extends State<ScoreScreen> {
     final healthProvider = context.watch<HealthProvider>();
     final int targetScore = healthProvider.oralHealthScore;
     final isLoggedIn = userProvider.isLoggedIn;
+    final rb = healthProvider.riskBreakdown;
+    final bool hasLiveBreakdown = rb != null && rb.isNotEmpty;
+
+    final double gumRisk = hasLiveBreakdown
+        ? (((rb['gumBleedingRisk'] ?? rb['gumDiseaseRisk'] ?? 45) as num).toDouble() / 100.0).clamp(0.0, 1.0)
+        : 0.45;
+    final double stainRisk = hasLiveBreakdown
+        ? (((rb['enamelStainRisk'] ?? rb['toothStainingRisk'] ?? 65) as num).toDouble() / 100.0).clamp(0.0, 1.0)
+        : 0.65;
+    final double dryRisk = hasLiveBreakdown
+        ? (((rb['dryMouthRisk'] ?? 30) as num).toDouble() / 100.0).clamp(0.0, 1.0)
+        : 0.30;
+    final double? badBreathRisk = hasLiveBreakdown && rb['badBreathRisk'] is num
+        ? ((rb['badBreathRisk'] as num).toDouble() / 100.0).clamp(0.0, 1.0)
+        : null;
+    final String? overallRiskLevel = rb?['overallRiskLevel']?.toString();
+    final String? aiSummary = healthProvider.aiSummaryText;
+    final List<Map<String, dynamic>> aiGoals = healthProvider.aiDailyGoals;
 
     return Scaffold(
       body: SafeArea(
@@ -112,46 +130,72 @@ class _ScoreScreenState extends State<ScoreScreen> {
                   border: Border.all(color: theme.colorScheme.outlineVariant),
                 ),
                 child: Text(
-                  'Score Source: Calculated from your lifestyle and self-reported health assessment questionnaire responses. It is not an image-analysis result.',
+                  hasLiveBreakdown && aiSummary != null && aiSummary.isNotEmpty
+                      ? 'Score Source: Calculated from your lifestyle and self-reported health assessment (${healthProvider.isMachineLearning ? "FastAPI ML Model" : "Clinical Engine"}). $aiSummary'
+                      : 'Score Source: Calculated from your lifestyle and self-reported health assessment questionnaire responses. It is not an image-analysis result.',
                   style: theme.textTheme.bodySmall,
                   textAlign: TextAlign.center,
                 ),
               ),
               const SizedBox(height: 36),
               
-              Text('Illustrative Risk Breakdown', style: theme.textTheme.headlineMedium),
+              Text(
+                hasLiveBreakdown
+                    ? (healthProvider.isMachineLearning ? 'AI/ML Risk Breakdown${overallRiskLevel != null ? " ($overallRiskLevel)" : ""}' : 'Clinical Risk Breakdown')
+                    : 'Illustrative Risk Breakdown',
+                style: theme.textTheme.headlineMedium,
+              ),
               const SizedBox(height: 4),
               Text(
-                'Illustrative risk levels based on questionnaire lifestyle inputs; not derived from image diagnostics.',
+                hasLiveBreakdown
+                    ? 'Predicted risk percentages calculated from your latest health assessment (educational awareness only; not a clinical diagnosis).'
+                    : 'Illustrative risk levels based on questionnaire lifestyle inputs; not derived from image diagnostics.',
                 style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
               ),
               const SizedBox(height: 16),
               
-              _buildAnimatedRiskBar(theme, 'Gum Bleeding Risk (Illustrative)', 0.45, Colors.orange, 0),
+              _buildAnimatedRiskBar(theme, hasLiveBreakdown ? 'Gum Bleeding Risk' : 'Gum Bleeding Risk (Illustrative)', gumRisk, Colors.orange, 0),
               const SizedBox(height: 16),
-              _buildAnimatedRiskBar(theme, 'Enamel Stain Risk (Illustrative)', 0.65, Colors.redAccent, 1),
+              _buildAnimatedRiskBar(theme, hasLiveBreakdown ? 'Enamel Stain Risk' : 'Enamel Stain Risk (Illustrative)', stainRisk, Colors.redAccent, 1),
               const SizedBox(height: 16),
-              _buildAnimatedRiskBar(theme, 'Dry Mouth Risk (Illustrative)', 0.30, Colors.amber, 2),
+              _buildAnimatedRiskBar(theme, hasLiveBreakdown ? 'Dry Mouth Risk' : 'Dry Mouth Risk (Illustrative)', dryRisk, Colors.amber, 2),
+              if (badBreathRisk != null) ...[
+                const SizedBox(height: 16),
+                _buildAnimatedRiskBar(theme, 'Halitosis / Bad Breath Risk', badBreathRisk, Colors.teal, 3),
+              ],
               
               const SizedBox(height: 32),
               Text('AI Personalized Plan', style: theme.textTheme.headlineMedium),
               const SizedBox(height: 16),
               
-              _buildAnimatedRecommendation(
-                theme,
-                Icons.water_drop,
-                'Hydration Goal',
-                'Drink 2.5L water daily to relieve dry mouth symptoms.',
-                0,
-              ),
-              const SizedBox(height: 12),
-              _buildAnimatedRecommendation(
-                theme,
-                Icons.smoke_free,
-                'Smoking Delay',
-                'Delay first morning cigarette by 1 hour to reduce plaque build-up.',
-                1,
-              ),
+              if (aiGoals.isNotEmpty)
+                ...aiGoals.asMap().entries.map((entry) => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _buildAnimatedRecommendation(
+                    theme,
+                    entry.value['completed'] == true ? Icons.check_circle_outline : Icons.track_changes,
+                    'Goal #${entry.key + 1}',
+                    entry.value['text']?.toString() ?? '',
+                    entry.key,
+                  ),
+                ))
+              else ...[
+                _buildAnimatedRecommendation(
+                  theme,
+                  Icons.water_drop,
+                  'Hydration Goal',
+                  'Drink 2.5L water daily to relieve dry mouth symptoms.',
+                  0,
+                ),
+                const SizedBox(height: 12),
+                _buildAnimatedRecommendation(
+                  theme,
+                  Icons.smoke_free,
+                  'Smoking Delay',
+                  'Delay first morning cigarette by 1 hour to reduce plaque build-up.',
+                  1,
+                ),
+              ],
               
               const SizedBox(height: 36),
               Container(
@@ -204,7 +248,6 @@ class _ScoreScreenState extends State<ScoreScreen> {
                             MaterialPageRoute(
                               builder: (_) => LoginScreen(
                                 prefilledEmail: userProvider.email,
-                                prefilledPhone: userProvider.phone,
                               ),
                             ),
                             (route) => false,
@@ -236,7 +279,8 @@ class _ScoreScreenState extends State<ScoreScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(label, style: theme.textTheme.bodyMedium),
+                Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+                const SizedBox(width: 8),
                 Text('${(value * 100).toInt()}%', style: theme.textTheme.bodySmall?.copyWith(color: color, fontWeight: FontWeight.bold)),
               ],
             ),

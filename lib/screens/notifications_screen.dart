@@ -16,6 +16,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> with SingleTi
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        final hp = context.read<HealthProvider>();
+        if (hp.activeUserId != null) {
+          hp.fetchNotifications();
+        }
+      }
+    });
   }
 
   @override

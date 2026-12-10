@@ -47,6 +47,8 @@ app.*.map.json
 # Environment Secrets & Keystores
 .env
 *.env
+.env.*
+!.env.example
 android/key.properties
 *.jks
 *.keystore

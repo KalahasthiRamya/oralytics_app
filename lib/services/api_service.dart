@@ -2,23 +2,77 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'firebase_service.dart';
 
 class ApiService {
   static const String _configuredApiUrl = String.fromEnvironment('API_BASE_URL', defaultValue: '');
+  static const bool _strictApiUrl = bool.fromEnvironment('STRICT_API_URL', defaultValue: false);
+  static const int _configuredTimeoutSeconds = int.fromEnvironment('API_TIMEOUT_SECONDS', defaultValue: 4);
+
+  @visibleForTesting
+  static List<String>? debugCandidateBaseUrlsOverride;
+
+  @visibleForTesting
+  static http.Client? debugHttpClientOverride;
+
+  @visibleForTesting
+  static Duration? debugRequestTimeoutOverride;
+
+  static Future<bool>? _inFlightRefresh;
+
+  /// Resolves ordered candidate backend base URLs based on strict-mode configuration.
+  @visibleForTesting
+  static List<String> resolveCandidateBaseUrls({
+    required String configuredApiUrl,
+    required bool strictApiUrl,
+    required bool isWeb,
+    Uri? webBaseUri,
+  }) {
+    final trimmedUrl = configuredApiUrl.trim();
+    if (strictApiUrl) {
+      return trimmedUrl.isNotEmpty ? [trimmedUrl] : const [];
+    }
+
+    return [
+      if (trimmedUrl.isNotEmpty) trimmedUrl,
+      if (isWeb &&
+          webBaseUri != null &&
+          webBaseUri.host.isNotEmpty &&
+          webBaseUri.host != 'localhost' &&
+          webBaseUri.host != '127.0.0.1')
+        '${webBaseUri.origin}/api',
+      'http://127.0.0.1:3000/api',     // Instant ADB Reverse USB connection
+      'http://127.0.0.1:3001/api',     // Alternate local dev port
+      'http://localhost:3000/api',     // Localhost / Web / Desktop
+      'http://localhost:3001/api',     // Localhost alternate port
+      'http://192.168.1.4:3000/api',   // PC Wi-Fi Network IP
+      'http://10.0.2.2:3000/api',      // Android Emulator IP
+      'http://172.24.20.104:3000/api', // Secondary Wi-Fi Network IP
+    ];
+  }
+
+  /// Resolves the HTTP timeout duration, preserving a 4-second default when non-positive.
+  @visibleForTesting
+  static Duration resolveRequestTimeout(int configuredTimeoutSeconds) {
+    final safeSeconds = configuredTimeoutSeconds > 0 ? configuredTimeoutSeconds : 4;
+    return Duration(seconds: safeSeconds);
+  }
+
+  static Duration get requestTimeout =>
+      debugRequestTimeoutOverride ?? resolveRequestTimeout(_configuredTimeoutSeconds);
 
   // Candidate endpoints ordered for production override, Web origin, USB ADB Reverse & Wi-Fi fallback
-  static List<String> get candidateBaseUrls => [
-    if (_configuredApiUrl.isNotEmpty) _configuredApiUrl,
-    if (kIsWeb && Uri.base.host.isNotEmpty && Uri.base.host != 'localhost' && Uri.base.host != '127.0.0.1')
-      '${Uri.base.origin}/api',
-    'http://127.0.0.1:3000/api',     // Instant ADB Reverse USB connection
-    'http://127.0.0.1:3001/api',     // Alternate local dev port
-    'http://localhost:3000/api',     // Localhost / Web / Desktop
-    'http://localhost:3001/api',     // Localhost alternate port
-    'http://192.168.1.4:3000/api',   // PC Wi-Fi Network IP
-    'http://10.0.2.2:3000/api',      // Android Emulator IP
-    'http://172.24.20.104:3000/api', // Secondary Wi-Fi Network IP
-  ];
+  static List<String> get candidateBaseUrls {
+    if (debugCandidateBaseUrlsOverride != null) {
+      return debugCandidateBaseUrlsOverride!;
+    }
+    return resolveCandidateBaseUrls(
+      configuredApiUrl: _configuredApiUrl,
+      strictApiUrl: _strictApiUrl,
+      isWeb: kIsWeb,
+      webBaseUri: kIsWeb ? Uri.base : null,
+    );
+  }
 
   static Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
@@ -30,139 +84,173 @@ class ApiService {
     };
   }
 
-  static Future<http.Response?> _safePost(String path, Map<String, dynamic> body) async {
-    final headers = await _getHeaders();
-    final payload = jsonEncode(body);
+  static Future<void> _persistSessionTokens(Map<String, dynamic> data) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = data['data']?['token'] ?? data['token'];
+    final refreshToken = data['data']?['refreshToken'] ?? data['refreshToken'];
+    if (token != null && token.toString().isNotEmpty) {
+      await prefs.setString('access_token', token.toString());
+    }
+    if (refreshToken != null && refreshToken.toString().isNotEmpty) {
+      await prefs.setString('refresh_token', refreshToken.toString());
+    }
+  }
+
+  static bool _shouldAttemptRefresh(String path, http.Response res, bool allowRefresh) {
+    if (!allowRefresh || res.statusCode != 401) return false;
+    return !path.startsWith('/auth/login') &&
+        !path.startsWith('/auth/signup') &&
+        !path.startsWith('/auth/refresh');
+  }
+
+  static Future<http.Response?> _dispatchHttp(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    String? payload,
+    Duration timeout,
+  ) async {
+    final client = debugHttpClientOverride;
+    Future<http.Response> future;
+    switch (method) {
+      case 'POST':
+        future = client != null
+            ? client.post(uri, headers: headers, body: payload)
+            : http.post(uri, headers: headers, body: payload);
+        break;
+      case 'PUT':
+        future = client != null
+            ? client.put(uri, headers: headers, body: payload)
+            : http.put(uri, headers: headers, body: payload);
+        break;
+      case 'DELETE':
+        future = client != null
+            ? client.delete(uri, headers: headers)
+            : http.delete(uri, headers: headers);
+        break;
+      case 'GET':
+      default:
+        future = client != null
+            ? client.get(uri, headers: headers)
+            : http.get(uri, headers: headers);
+        break;
+    }
+    return await future.timeout(timeout);
+  }
+
+  static Future<http.Response?> _sendRequest(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    Duration? timeout,
+    bool allowRefresh = true,
+  }) async {
+    final effectiveTimeout = timeout ?? requestTimeout;
+    final payload = body != null ? jsonEncode(body) : null;
 
     for (final base in candidateBaseUrls) {
       try {
-        final res = await http.post(
-          Uri.parse('$base$path'),
-          headers: headers,
-          body: payload,
-        ).timeout(const Duration(seconds: 2));
+        final headers = await _getHeaders();
+        final uri = Uri.parse('$base$path');
+        var res = await _dispatchHttp(method, uri, headers, payload, effectiveTimeout);
+        if (res != null && _shouldAttemptRefresh(path, res, allowRefresh)) {
+          final refreshed = await refreshAccessToken();
+          if (refreshed) {
+            final freshHeaders = await _getHeaders();
+            res = await _dispatchHttp(method, uri, freshHeaders, payload, effectiveTimeout);
+          }
+        }
         return res;
       } catch (_) {
         // Try next candidate endpoint in sequence
       }
     }
-    debugPrint("API POST $path offline fallback activated.");
+    debugPrint("API $method $path offline fallback activated.");
     return null;
   }
 
-  static Future<http.Response?> _safeGet(String path) async {
-    final headers = await _getHeaders();
+  static Future<http.Response?> _safePost(String path, Map<String, dynamic> body, {bool allowRefresh = true}) =>
+      _sendRequest('POST', path, body: body, timeout: requestTimeout, allowRefresh: allowRefresh);
 
-    for (final base in candidateBaseUrls) {
-      try {
-        final res = await http.get(
-          Uri.parse('$base$path'),
-          headers: headers,
-        ).timeout(const Duration(seconds: 2));
-        return res;
-      } catch (_) {
-        // Try next candidate endpoint in sequence
+  static Future<http.Response?> _safeGet(String path, {bool allowRefresh = true}) =>
+      _sendRequest('GET', path, timeout: requestTimeout, allowRefresh: allowRefresh);
+
+  static Future<http.Response?> _safeDelete(String path, {bool allowRefresh = true}) =>
+      _sendRequest('DELETE', path, timeout: requestTimeout, allowRefresh: allowRefresh);
+
+  /// Refreshes the JWT access token using the stored refresh token.
+  /// Shares one in-flight request across concurrent 401 responses.
+  static Future<bool> refreshAccessToken() {
+    if (_inFlightRefresh != null) return _inFlightRefresh!;
+    final future = _executeRefreshAccessToken();
+    _inFlightRefresh = future;
+    future.whenComplete(() => _inFlightRefresh = null);
+    return future;
+  }
+
+  static Future<bool> _executeRefreshAccessToken() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final refreshToken = prefs.getString('refresh_token') ?? '';
+      if (refreshToken.isNotEmpty) {
+        final res = await _safePost('/auth/refresh', {'refreshToken': refreshToken}, allowRefresh: false);
+        if (res != null && res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          if (data['success'] == true) {
+            await _persistSessionTokens(data);
+            return true;
+          }
+        } else if (res != null && (res.statusCode == 401 || res.statusCode == 403)) {
+          await prefs.remove('access_token');
+          await prefs.remove('refresh_token');
+        }
       }
-    }
-    debugPrint("API GET $path offline fallback activated.");
-    return null;
-  }
 
-  static Future<http.Response?> _safePut(String path, Map<String, dynamic> body) async {
-    final headers = await _getHeaders();
-    final payload = jsonEncode(body);
-
-    for (final base in candidateBaseUrls) {
-      try {
-        final res = await http.put(
-          Uri.parse('$base$path'),
-          headers: headers,
-          body: payload,
-        ).timeout(const Duration(seconds: 3));
-        return res;
-      } catch (_) {
-        // Try next candidate endpoint in sequence
+      if (FirebaseService.isInitialized && FirebaseService.hasActiveAuthUser) {
+        final fbToken = await FirebaseService.getFreshIdToken(forceRefresh: true);
+        if (fbToken != null && fbToken.isNotEmpty) {
+          final loginRes = await _safePost('/auth/login', {'idToken': fbToken}, allowRefresh: false);
+          if (loginRes != null && loginRes.statusCode == 200) {
+            final data = jsonDecode(loginRes.body);
+            if (data['success'] == true) {
+              await _persistSessionTokens(data);
+              return true;
+            }
+          }
+        }
       }
-    }
-    debugPrint("API PUT $path offline fallback activated.");
-    return null;
+    } catch (_) {}
+    return false;
   }
 
-  static Future<http.Response?> _safeDelete(String path) async {
-    final headers = await _getHeaders();
-
-    for (final base in candidateBaseUrls) {
-      try {
-        final res = await http.delete(
-          Uri.parse('$base$path'),
-          headers: headers,
-        ).timeout(const Duration(seconds: 3));
-        return res;
-      } catch (_) {
-        // Try next candidate endpoint in sequence
-      }
-    }
-    debugPrint("API DELETE $path offline fallback activated.");
-    return null;
-  }
-
+  // ----------------------------------------------------
   // ----------------------------------------------------
   // ----------------------------------------------------
   // AUTHENTICATION API
   // ----------------------------------------------------
-  static Future<Map<String, dynamic>> login(String identifier, String password) async {
-    final res = await _safePost('/auth/login', {'identifier': identifier.trim(), 'password': password});
+  static Future<Map<String, dynamic>> login(String idToken, {String? name}) async {
+    if (idToken.trim().isEmpty) {
+      return {
+        'success': false,
+        'statusCode': 401,
+        'message': 'Firebase authentication token is required.',
+      };
+    }
+
+    final res = await _safePost('/auth/login', {
+      'idToken': idToken.trim(),
+      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+    });
     if (res != null) {
       final data = jsonDecode(res.body);
       if (res.statusCode == 200 && data['success'] == true) {
-        final prefs = await SharedPreferences.getInstance();
-        final token = data['data']?['token'] ?? data['token'];
-        if (token != null) {
-          await prefs.setString('access_token', token);
-        }
+        await _persistSessionTokens(data);
         return {'success': true, 'statusCode': 200, 'message': 'Login successful', 'data': data['data'] ?? data};
       } else {
         return {
           'success': false,
           'statusCode': res.statusCode,
-          'message': data['message'] ?? (res.statusCode == 404 ? 'Account not found. Please sign up first.' : 'Incorrect email or password.'),
-        };
-      }
-    }
-
-    return {
-      'success': false,
-      'statusCode': 503,
-      'message': 'Unable to connect to the server. Please check your internet connection.',
-    };
-  }
-
-  static Future<Map<String, dynamic>> loginWithPhoneOtp({
-    required String phone,
-    String? idToken,
-    String? otp,
-  }) async {
-    final body = {
-      'phone': phone.trim(),
-      if (idToken != null && idToken.isNotEmpty) 'idToken': idToken,
-      if (otp != null && otp.isNotEmpty) 'otp': otp,
-    };
-
-    final res = await _safePost('/auth/phone-otp', body);
-    if (res != null) {
-      final data = jsonDecode(res.body);
-      if (res.statusCode == 200 && data['success'] == true) {
-        final prefs = await SharedPreferences.getInstance();
-        final token = data['data']?['token'] ?? data['token'];
-        if (token != null) {
-          await prefs.setString('access_token', token);
-        }
-        return {'success': true, 'statusCode': 200, 'message': 'Phone login successful', 'data': data['data'] ?? data};
-      } else {
-        return {
-          'success': false,
-          'statusCode': res.statusCode,
-          'message': data['message'] ?? 'Phone verification failed',
+          'message': data['message'] ?? (res.statusCode == 404 ? 'Account not found. Please sign up first.' : 'Authentication failed.'),
         };
       }
     }
@@ -175,16 +263,21 @@ class ApiService {
   }
 
   static Future<Map<String, dynamic>> signup(Map<String, dynamic> userPayload) async {
-    final res = await _safePost('/auth/signup', userPayload);
+    final sanitizedPayload = Map<String, dynamic>.from(userPayload)
+      ..remove('password')
+      ..remove('confirmPassword');
+
+    final res = await _safePost('/auth/signup', sanitizedPayload);
     if (res != null) {
       final data = jsonDecode(res.body);
-      if (res.statusCode == 201 && data['success'] == true) {
-        final prefs = await SharedPreferences.getInstance();
-        final token = data['data']?['token'] ?? data['token'];
-        if (token != null) {
-          await prefs.setString('access_token', token);
-        }
-        return {'success': true, 'statusCode': 201, 'message': 'Account created successfully', 'data': data['data'] ?? data};
+      if ((res.statusCode == 201 || res.statusCode == 200) && data['success'] == true) {
+        await _persistSessionTokens(data);
+        return {
+          'success': true,
+          'statusCode': res.statusCode,
+          'message': data['message'] ?? 'Account created successfully',
+          'data': data['data'] ?? data,
+        };
       } else {
         return {
           'success': false,
@@ -201,122 +294,10 @@ class ApiService {
     };
   }
 
-  static Future<Map<String, dynamic>> sendVerificationEmail(String email) async {
-    final res = await _safePost('/auth/send-verification-email', {'email': email});
-    if (res != null) {
-      final data = jsonDecode(res.body);
-      return {
-        'success': res.statusCode == 200 && (data['success'] == true || data['data']?['emailSent'] == true),
-        'statusCode': res.statusCode,
-        'message': data['message'] ?? 'Verification request processed.',
-        'data': data['data'] ?? data,
-      };
-    }
-    return {'success': false, 'statusCode': 500, 'message': 'Network/server error. Backend API unreachable.'};
-  }
-
-  static Future<Map<String, dynamic>> verifyEmailCode(String email, String code) async {
-    final res = await _safePost('/auth/verify-email', {'email': email, 'code': code});
-    if (res != null) {
-      final data = jsonDecode(res.body);
-      return {
-        'success': res.statusCode == 200 && data['success'] == true,
-        'statusCode': res.statusCode,
-        'message': data['message'] ?? 'Verification processed.',
-        'data': data['data'] ?? data,
-      };
-    }
-    return {'success': false, 'statusCode': 500, 'message': 'Network/server error. Backend API unreachable.'};
-  }
-
-  static Future<Map<String, dynamic>> forgotPassword(String email) async {
-    final res = await _safePost('/auth/forgot-password', {'email': email});
-    if (res != null) {
-      final data = jsonDecode(res.body);
-      return {
-        'success': res.statusCode == 200,
-        'statusCode': res.statusCode,
-        'message': data['message'] ?? 'Password reset request processed.',
-        'data': data['data'] ?? data,
-      };
-    }
-    return {'success': false, 'statusCode': 500, 'message': 'Network/server error. Backend API unreachable.'};
-  }
-
-  static Future<Map<String, dynamic>> verifyResetCode(String email, String code) async {
-    final res = await _safePost('/auth/verify-reset-code', {'email': email, 'code': code});
-    if (res != null) {
-      final data = jsonDecode(res.body);
-      return {
-        'success': res.statusCode == 200 && data['success'] == true,
-        'statusCode': res.statusCode,
-        'message': data['message'] ?? 'Code verification processed.',
-      };
-    }
-    return {'success': false, 'statusCode': 500, 'message': 'Network/server error. Backend API unreachable.'};
-  }
-
-  static Future<Map<String, dynamic>> resetPassword(String email, String code, String newPassword) async {
-    final res = await _safePost('/auth/reset-password', {'email': email, 'code': code, 'newPassword': newPassword});
-    if (res != null) {
-      final data = jsonDecode(res.body);
-      return {
-        'success': res.statusCode == 200 && data['success'] == true,
-        'statusCode': res.statusCode,
-        'message': data['message'] ?? 'Password reset completed.',
-      };
-    }
-    return {'success': false, 'statusCode': 500, 'message': 'Network/server error. Backend API unreachable.'};
-  }
-
-  /// Authenticates using a cryptographically signed Microsoft Entra ID token.
-  /// Direct email/name claims are strictly rejected for security.
-  static Future<Map<String, dynamic>> microsoftLogin([
-    String? idToken,
-    @Deprecated('Direct claims rejected; pass idToken instead') String? legacyName,
-  ]) async {
-    if (idToken == null || idToken.trim().isEmpty) {
-      return {
-        'success': false,
-        'statusCode': 400,
-        'message': 'Microsoft sign-in requires an ID token obtained through an authentic identity provider flow. Unverified identity claims are not accepted.',
-      };
-    }
-
-    final trimmed = idToken.trim();
-    final parts = trimmed.split('.');
-    if (parts.length != 3 || parts.any((p) => p.isEmpty)) {
-      return {
-        'success': false,
-        'statusCode': 400,
-        'message': 'Malformed Microsoft ID token. Token must be a valid tripartite JWT. Direct identity claims are rejected.',
-      };
-    }
-
-    final res = await _safePost('/auth/microsoft', {'idToken': trimmed});
-    if (res != null) {
-      final data = jsonDecode(res.body);
-      if (res.statusCode == 200 && data['success'] == true) {
-        final prefs = await SharedPreferences.getInstance();
-        final token = data['data']?['token'] ?? data['token'];
-        if (token != null) {
-          await prefs.setString('access_token', token);
-        }
-        return {
-          'success': true,
-          'statusCode': 200,
-          'message': 'Microsoft Sign-In successful',
-          'data': data['data'] ?? data,
-        };
-      } else {
-        return {
-          'success': false,
-          'statusCode': res.statusCode,
-          'message': data['message'] ?? 'Microsoft authentication is currently unavailable.',
-        };
-      }
-    }
-    return {'success': false, 'statusCode': 500, 'message': 'Server offline'};
+  static Future<void> logout() async {
+    try {
+      await _safePost('/auth/logout', {}, allowRefresh: false);
+    } catch (_) {}
   }
 
   // ----------------------------------------------------
@@ -338,32 +319,6 @@ class ApiService {
     return {'success': false, 'message': 'Profile update failed'};
   }
 
-  static Future<Map<String, dynamic>> changePassword({
-    required String currentPassword,
-    required String newPassword,
-    required String confirmPassword,
-  }) async {
-    final res = await _safePut('/auth/change-password', {
-      'currentPassword': currentPassword,
-      'newPassword': newPassword,
-      'confirmPassword': confirmPassword,
-    });
-    if (res != null) {
-      try {
-        final data = jsonDecode(res.body);
-        return {
-          'success': res.statusCode == 200 && data['success'] == true,
-          'statusCode': res.statusCode,
-          'message': data['message'] ?? (res.statusCode == 200 ? 'Password changed successfully' : 'Password change failed'),
-          'data': data['data'],
-        };
-      } catch (e) {
-        return {'success': false, 'statusCode': res.statusCode, 'message': 'Invalid server response'};
-      }
-    }
-    return {'success': false, 'statusCode': 503, 'message': 'Unable to connect to server. Please check your network connection.'};
-  }
-
   static Future<Map<String, dynamic>> deleteAccount() async {
     final res = await _safeDelete('/user/account');
     if (res != null) {
@@ -383,6 +338,10 @@ class ApiService {
 
   static Future<Map<String, dynamic>> saveDentalProfile(Map<String, dynamic> dentalProfile) async {
     return await updateProfile({'dentalProfile': dentalProfile});
+  }
+
+  static Future<Map<String, dynamic>> savePrivacySettings(Map<String, bool> privacySettings) async {
+    return await updateProfile({'privacySettings': privacySettings});
   }
 
   // ----------------------------------------------------
@@ -667,5 +626,78 @@ class ApiService {
       }
     }
     return [];
+  }
+
+  static Future<Map<String, dynamic>> getAIAnalysis() async {
+    final res = await _safeGet('/ai/analysis');
+    if (res != null && res.statusCode == 200) {
+      try {
+        return jsonDecode(res.body);
+      } catch (_) {}
+    }
+    return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Could not fetch AI analysis'};
+  }
+
+  static Future<Map<String, dynamic>> getAIRecommendations() async {
+    final res = await _safeGet('/ai/recommendations');
+    if (res != null && res.statusCode == 200) {
+      try {
+        return jsonDecode(res.body);
+      } catch (_) {}
+    }
+    return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Could not fetch AI recommendations'};
+  }
+
+  // ----------------------------------------------------
+  // RECOVERY, REPORTS & NOTIFICATIONS API
+  // ----------------------------------------------------
+  static Future<Map<String, dynamic>> getSmokingRecovery() async {
+    final res = await _safeGet('/recovery/smoking');
+    if (res != null && res.statusCode == 200) {
+      try {
+        return jsonDecode(res.body);
+      } catch (_) {}
+    }
+    return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Failed to fetch smoking recovery data'};
+  }
+
+  static Future<Map<String, dynamic>> getAlcoholRecovery() async {
+    final res = await _safeGet('/recovery/alcohol');
+    if (res != null && res.statusCode == 200) {
+      try {
+        return jsonDecode(res.body);
+      } catch (_) {}
+    }
+    return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Failed to fetch alcohol recovery data'};
+  }
+
+  static Future<Map<String, dynamic>> getWeeklyReport() async {
+    final res = await _safeGet('/reports/weekly');
+    if (res != null && res.statusCode == 200) {
+      try {
+        return jsonDecode(res.body);
+      } catch (_) {}
+    }
+    return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Failed to fetch weekly report'};
+  }
+
+  static Future<Map<String, dynamic>> getNotifications() async {
+    final res = await _safeGet('/notifications');
+    if (res != null && res.statusCode == 200) {
+      try {
+        return jsonDecode(res.body);
+      } catch (_) {}
+    }
+    return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Failed to fetch notifications'};
+  }
+
+  static Future<Map<String, dynamic>> markNotificationsRead() async {
+    final res = await _safePost('/notifications/mark-read', {});
+    if (res != null && res.statusCode == 200) {
+      try {
+        return jsonDecode(res.body);
+      } catch (_) {}
+    }
+    return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Failed to mark notifications read'};
   }
 }

@@ -22,21 +22,38 @@ class PDFService {
     doc.moveDown(1);
 
     // Health Assessment & Oral Health Score
+    const score = healthData.oralHealthScore !== undefined && healthData.oralHealthScore !== null ? healthData.oralHealthScore : 78;
+    const smokeDays = healthData.smokeFreeDays !== undefined && healthData.smokeFreeDays !== null ? healthData.smokeFreeDays : 0;
+    const alcoholDays = healthData.alcoholFreeDays !== undefined && healthData.alcoholFreeDays !== null ? healthData.alcoholFreeDays : 0;
+    const hydrationDays = healthData.hydrationStreak !== undefined && healthData.hydrationStreak !== null ? healthData.hydrationStreak : 0;
+
     doc.fillColor('#0F172A').fontSize(16).text('Oral Health & Recovery Score', { underline: true });
     doc.moveDown(0.5);
-    doc.fontSize(14).fillColor('#14B8A6').text(`Oral Health Index Score: ${healthData.oralHealthScore || 85} / 100`);
+    doc.fontSize(14).fillColor('#14B8A6').text(`Oral Health Index Score: ${score} / 100`);
     doc.fontSize(12).fillColor('#334155');
-    doc.text(`Smoke-Free Days: ${healthData.smokeFreeDays || 14} days`);
-    doc.text(`Alcohol-Free Days: ${healthData.alcoholFreeDays || 7} days`);
-    doc.text(`Daily Hydration Goal: ${healthData.hydrationStreak || 12} days active`);
+    doc.text(`Smoke-Free Days: ${smokeDays} days`);
+    doc.text(`Alcohol-Free Days: ${alcoholDays} days`);
+    doc.text(`Daily Hydration Goal Days (Last 7d): ${hydrationDays} days active`);
     doc.moveDown(1);
 
-    // Risk Factor Analysis
+    // Risk Factor Analysis (from user's HealthAssessment / ML riskBreakdown)
+    const rb = healthData.riskBreakdown || {};
+    const enamelRisk = rb.enamelStainRisk ?? rb.toothStainingRisk;
+    const gumRisk = rb.gumBleedingRisk ?? rb.gumDiseaseRisk;
+    const dryRisk = rb.dryMouthRisk;
+
     doc.fillColor('#0F172A').fontSize(16).text('Risk Factor Breakdown', { underline: true });
     doc.moveDown(0.5);
-    doc.fontSize(12).fillColor('#E11D48').text(`- Enamel Stain Risk: 65%`);
-    doc.fillColor('#D97706').text(`- Gum Bleeding Risk: 45%`);
-    doc.fillColor('#2563EB').text(`- Dry Mouth Risk: 30%`);
+    if (enamelRisk !== undefined || gumRisk !== undefined || dryRisk !== undefined) {
+      doc.fontSize(12).fillColor('#E11D48').text(`- Enamel Stain Risk: ${enamelRisk !== undefined ? enamelRisk + '%' : 'Not assessed'}`);
+      doc.fillColor('#D97706').text(`- Gum Bleeding Risk: ${gumRisk !== undefined ? gumRisk + '%' : 'Not assessed'}`);
+      doc.fillColor('#2563EB').text(`- Dry Mouth Risk: ${dryRisk !== undefined ? dryRisk + '%' : 'Not assessed'}`);
+      if (rb.overallRiskLevel) {
+        doc.fillColor('#334155').text(`- Overall Risk Level: ${rb.overallRiskLevel}`);
+      }
+    } else {
+      doc.fontSize(12).fillColor('#64748B').text('No baseline assessment completed yet. Complete the Oral Health Assessment to calculate risk factors.');
+    }
     doc.moveDown(1);
 
     // AI Recommendations

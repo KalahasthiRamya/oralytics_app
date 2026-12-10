@@ -114,13 +114,6 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
   bool _isLoading = true;
   SharedPreferences? _prefs;
 
-  String get _baseUrl {
-    final base = ApiService.candidateBaseUrls.isNotEmpty
-        ? ApiService.candidateBaseUrls.first
-        : 'http://localhost:5000/api';
-    return '$base/community';
-  }
-
   @override
   void initState() {
     super.initState();
@@ -160,7 +153,8 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
       await CommunityStoriesScreen.saveCachedStories(prefs, samples);
     }
 
-    if (ApiService.candidateBaseUrls.isEmpty) {
+    final baseUrls = ApiService.candidateBaseUrls;
+    if (baseUrls.isEmpty) {
       if (mounted && _isLoading) {
         setState(() => _isLoading = false);
       }
@@ -170,34 +164,39 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
     http.Client? client;
     try {
       client = widget.httpClient ?? http.Client();
-      final response = await client
-          .get(Uri.parse('$_baseUrl/stories'))
-          .timeout(const Duration(seconds: 2));
+      for (final base in baseUrls) {
+        try {
+          final response = await client
+              .get(Uri.parse('$base/community/stories'))
+              .timeout(ApiService.requestTimeout);
 
-      if (response.statusCode == 200) {
-        final dynamic decoded = json.decode(response.body);
-        if (decoded is List) {
-          final List<Map<String, dynamic>> remoteStories = [];
-          for (final item in decoded) {
-            if (item is Map) {
-              remoteStories.add(Map<String, dynamic>.from(item));
+          if (response.statusCode == 200) {
+            final dynamic decoded = json.decode(response.body);
+            if (decoded is List) {
+              final List<Map<String, dynamic>> remoteStories = [];
+              for (final item in decoded) {
+                if (item is Map) {
+                  remoteStories.add(Map<String, dynamic>.from(item));
+                }
+              }
+              if (remoteStories.isNotEmpty) {
+                // Preserve user-created stories saved on this device
+                final userCreated = _stories.where((s) => s['isUserCreated'] == true).toList();
+                final updated = [...userCreated, ...remoteStories];
+                if (mounted) {
+                  setState(() {
+                    _stories = updated;
+                  });
+                }
+                await CommunityStoriesScreen.saveCachedStories(prefs, updated);
+              }
             }
           }
-          if (remoteStories.isNotEmpty) {
-            // Preserve user-created stories saved on this device
-            final userCreated = _stories.where((s) => s['isUserCreated'] == true).toList();
-            final updated = [...userCreated, ...remoteStories];
-            if (mounted) {
-              setState(() {
-                _stories = updated;
-              });
-            }
-            await CommunityStoriesScreen.saveCachedStories(prefs, updated);
-          }
+          break;
+        } catch (e) {
+          debugPrint("Community stories fetch handled safely: $e");
         }
       }
-    } catch (e) {
-      debugPrint("Community stories fetch handled safely: $e");
     } finally {
       if (widget.httpClient == null && client != null) {
         client.close();

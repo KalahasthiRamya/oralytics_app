@@ -17,6 +17,9 @@ import 'dental_profile_screen.dart';
 import 'badges_screen.dart';
 import 'export_data_screen.dart';
 import 'subscription_screen.dart';
+import 'assessment_screen.dart';
+import 'oral_cancer_awareness_screen.dart';
+import 'community_stories_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -428,6 +431,51 @@ class _ProfileScreenState extends State<ProfileScreen> with TickerProviderStateM
                 onTap: () {
                   Navigator.of(context).push(
                     MaterialPageRoute(builder: (_) => const BadgesScreen()),
+                  );
+                },
+                theme: theme,
+              ),
+            ),
+
+            _buildAnimatedItem(
+              index: 5,
+              child: _buildListTile(
+                icon: Icons.assignment_outlined,
+                title: 'Retake Oral Health Assessment',
+                subtitle: 'Recalculate your AI/ML oral health index & risks',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AssessmentScreen()),
+                  );
+                },
+                theme: theme,
+              ),
+            ),
+
+            _buildAnimatedItem(
+              index: 5,
+              child: _buildListTile(
+                icon: Icons.health_and_safety_outlined,
+                title: 'Oral Cancer Self-Check Guide',
+                subtitle: 'Step-by-step preventative 2-minute screening guide',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const OralCancerAwarenessScreen()),
+                  );
+                },
+                theme: theme,
+              ),
+            ),
+
+            _buildAnimatedItem(
+              index: 5,
+              child: _buildListTile(
+                icon: Icons.groups_outlined,
+                title: 'Community Stories',
+                subtitle: 'Explore & share peer habit recovery milestones',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const CommunityStoriesScreen()),
                   );
                 },
                 theme: theme,

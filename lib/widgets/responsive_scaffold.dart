@@ -10,6 +10,9 @@ import '../screens/dentist_appointment_screen.dart';
 import '../screens/profile_screen.dart';
 import '../screens/notifications_screen.dart';
 import '../screens/login_screen.dart';
+import '../screens/assessment_screen.dart';
+import '../screens/oral_cancer_awareness_screen.dart';
+import '../screens/community_stories_screen.dart';
 import 'responsive_layout.dart';
 
 class NavigationDestinationItem {
@@ -296,26 +299,30 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                   ),
                 ),
                 const SizedBox(width: 14),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Oralytics',
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: primaryColor,
-                        letterSpacing: 0.5,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Oralytics',
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: primaryColor,
+                          letterSpacing: 0.5,
+                        ),
                       ),
-                    ),
-                    const Text(
-                      'Clinical Web App',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.grey,
-                        fontWeight: FontWeight.w500,
+                      const Text(
+                        'Clinical Web App',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -346,6 +353,21 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                   Icons.auto_awesome_rounded,
                   userProvider.tr('ai_dental_assistant'),
                   () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatAssistantScreen())),
+                ),
+                _buildSidebarActionItem(
+                  Icons.assignment_rounded,
+                  'Oral Health Assessment',
+                  () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AssessmentScreen())),
+                ),
+                _buildSidebarActionItem(
+                  Icons.health_and_safety_rounded,
+                  'Oral Cancer Self-Check',
+                  () => Navigator.push(context, MaterialPageRoute(builder: (_) => const OralCancerAwarenessScreen())),
+                ),
+                _buildSidebarActionItem(
+                  Icons.groups_rounded,
+                  'Community Stories',
+                  () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CommunityStoriesScreen())),
                 ),
                 _buildSidebarActionItem(
                   Icons.calendar_month_rounded,
@@ -445,12 +467,15 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                 size: 22,
               ),
               const SizedBox(width: 14),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: isSelected ? primaryColor : theme.textTheme.bodyMedium?.color,
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                    color: isSelected ? primaryColor : theme.textTheme.bodyMedium?.color,
+                  ),
                 ),
               ),
             ],
@@ -658,89 +683,120 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
               ),
             ),
           ),
-          ListTile(
-            leading: const Icon(Icons.home_rounded),
-            title: Text(userProvider.tr('dashboard')),
-            selected: widget.selectedIndex == 0,
-            onTap: () {
-              Navigator.pop(context);
-              _onSelect(0);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.favorite_rounded),
-            title: Text(userProvider.tr('recovery_center')),
-            selected: widget.selectedIndex == 1,
-            onTap: () {
-              Navigator.pop(context);
-              _onSelect(1);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.bar_chart_rounded),
-            title: Text(userProvider.tr('analytics_progress')),
-            selected: widget.selectedIndex == 2,
-            onTap: () {
-              Navigator.pop(context);
-              _onSelect(2);
-            },
-          ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.auto_awesome_rounded),
-            title: Text(userProvider.tr('ai_dental_assistant')),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatAssistantScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.calendar_month_rounded),
-            title: Text(userProvider.tr('dentist_appointments')),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const DentistAppointmentScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.notifications_rounded),
-            title: Row(
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.zero,
               children: [
-                Text(userProvider.tr('notifications')),
-                if (healthProvider.unreadNotificationCount > 0) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.redAccent,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      '${healthProvider.unreadNotificationCount}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                ListTile(
+                  leading: const Icon(Icons.home_rounded),
+                  title: Text(userProvider.tr('dashboard')),
+                  selected: widget.selectedIndex == 0,
+                  onTap: () {
+                    Navigator.pop(context);
+                    _onSelect(0);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.favorite_rounded),
+                  title: Text(userProvider.tr('recovery_center')),
+                  selected: widget.selectedIndex == 1,
+                  onTap: () {
+                    Navigator.pop(context);
+                    _onSelect(1);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.bar_chart_rounded),
+                  title: Text(userProvider.tr('analytics_progress')),
+                  selected: widget.selectedIndex == 2,
+                  onTap: () {
+                    Navigator.pop(context);
+                    _onSelect(2);
+                  },
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.auto_awesome_rounded),
+                  title: Text(userProvider.tr('ai_dental_assistant')),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatAssistantScreen()));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.assignment_rounded),
+                  title: const Text('Oral Health Assessment'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const AssessmentScreen()));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.health_and_safety_rounded),
+                  title: const Text('Oral Cancer Self-Check'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const OralCancerAwarenessScreen()));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.groups_rounded),
+                  title: const Text('Community Stories'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const CommunityStoriesScreen()));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.calendar_month_rounded),
+                  title: Text(userProvider.tr('dentist_appointments')),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const DentistAppointmentScreen()));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.notifications_rounded),
+                  title: Row(
+                    children: [
+                      Expanded(child: Text(userProvider.tr('notifications'), overflow: TextOverflow.ellipsis)),
+                      if (healthProvider.unreadNotificationCount > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.redAccent,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${healthProvider.unreadNotificationCount}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                ],
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationsScreen()));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.person_rounded),
+                  title: Text(userProvider.tr('profile_security')),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
+                  },
+                ),
               ],
             ),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationsScreen()));
-            },
           ),
-          ListTile(
-            leading: const Icon(Icons.person_rounded),
-            title: Text(userProvider.tr('profile_security')),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
-            },
-          ),
-          const Spacer(),
+          const Divider(height: 1),
           ListTile(
             leading: Icon(themeProvider.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
             title: Text(themeProvider.isDarkMode ? userProvider.tr('light_mode') : userProvider.tr('dark_mode')),

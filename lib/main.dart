@@ -19,7 +19,14 @@ void main() async {
     MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => UserProvider(prefs)),
-        ChangeNotifierProvider(create: (_) => HealthProvider(prefs)),
+        ChangeNotifierProxyProvider<UserProvider, HealthProvider>(
+          create: (_) => HealthProvider(prefs),
+          update: (_, user, health) {
+            final targetUid = user.isLoggedIn && user.uid.trim().isNotEmpty ? user.uid.trim() : null;
+            health!.updateSessionUser(newUserId: targetUid);
+            return health;
+          },
+        ),
         ChangeNotifierProvider(create: (_) => ThemeProvider(prefs)),
       ],
       child: const OralyticsApp(),

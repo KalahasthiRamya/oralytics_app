@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../services/api_service.dart';
+import '../services/firebase_service.dart';
 
 class ChangePasswordScreen extends StatefulWidget {
   const ChangePasswordScreen({super.key});
@@ -77,7 +77,6 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> with Ticker
       
       final currentPassword = _currentPasswordController.text;
       final newPassword = _newPasswordController.text;
-      final confirmPassword = _confirmPasswordController.text;
 
       // Safely purge legacy plaintext password storage key
       try {
@@ -85,10 +84,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> with Ticker
         await prefs.remove('user_password');
       } catch (_) {}
 
-      final res = await ApiService.changePassword(
+      final res = await FirebaseService.changePassword(
         currentPassword: currentPassword,
         newPassword: newPassword,
-        confirmPassword: confirmPassword,
       );
 
       if (!mounted) return;

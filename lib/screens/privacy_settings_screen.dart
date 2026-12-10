@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../providers/user_provider.dart';
 import '../services/api_service.dart';
 import 'login_screen.dart';
 
@@ -43,6 +45,82 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> with Tick
     Future.delayed(const Duration(milliseconds: 100), () {
       if (mounted) _listController.forward();
     });
+    _loadPrivacySettings();
+  }
+
+  String _storageKey(String uid, String field) => 'oralytics_privacy_${uid}_$field';
+
+  String? _resolveUid(SharedPreferences prefs) {
+    try {
+      final uid = context.read<UserProvider>().uid.trim();
+      if (uid.isNotEmpty) return uid;
+    } catch (_) {}
+    final stored = prefs.getString('user_uid')?.trim();
+    return (stored != null && stored.isNotEmpty) ? stored : null;
+  }
+
+  Future<void> _loadPrivacySettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = _resolveUid(prefs);
+      if (uid != null && mounted) {
+        setState(() {
+          _shareData = prefs.getBool(_storageKey(uid, 'shareData')) ?? _shareData;
+          _anonymousAnalytics = prefs.getBool(_storageKey(uid, 'anonymousAnalytics')) ?? _anonymousAnalytics;
+          _publicProfile = prefs.getBool(_storageKey(uid, 'publicProfile')) ?? _publicProfile;
+        });
+      }
+
+      final res = await ApiService.getProfile();
+      if (!mounted) return;
+      final ps = res['data']?['privacySettings'];
+      if (ps is Map) {
+        final share = ps['shareDataWithDentist'] is bool ? ps['shareDataWithDentist'] as bool : _shareData;
+        final analytics = ps['anonymousAnalytics'] is bool ? ps['anonymousAnalytics'] as bool : _anonymousAnalytics;
+        final pub = ps['publicRecoveryStories'] is bool ? ps['publicRecoveryStories'] as bool : _publicProfile;
+        setState(() {
+          _shareData = share;
+          _anonymousAnalytics = analytics;
+          _publicProfile = pub;
+        });
+        if (uid != null) {
+          await prefs.setBool(_storageKey(uid, 'shareData'), share);
+          await prefs.setBool(_storageKey(uid, 'anonymousAnalytics'), analytics);
+          await prefs.setBool(_storageKey(uid, 'publicProfile'), pub);
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to load privacy settings: $e');
+    }
+  }
+
+  Future<void> _updatePrivacySetting({
+    bool? shareData,
+    bool? anonymousAnalytics,
+    bool? publicProfile,
+  }) async {
+    setState(() {
+      if (shareData != null) _shareData = shareData;
+      if (anonymousAnalytics != null) _anonymousAnalytics = anonymousAnalytics;
+      if (publicProfile != null) _publicProfile = publicProfile;
+    });
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = _resolveUid(prefs);
+      if (uid != null) {
+        await prefs.setBool(_storageKey(uid, 'shareData'), _shareData);
+        await prefs.setBool(_storageKey(uid, 'anonymousAnalytics'), _anonymousAnalytics);
+        await prefs.setBool(_storageKey(uid, 'publicProfile'), _publicProfile);
+      }
+      await ApiService.savePrivacySettings({
+        'shareDataWithDentist': _shareData,
+        'anonymousAnalytics': _anonymousAnalytics,
+        'publicRecoveryStories': _publicProfile,
+      });
+    } catch (e) {
+      debugPrint('Failed to persist privacy settings: $e');
+    }
   }
 
   @override
@@ -94,7 +172,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> with Tick
             title: 'Share Data with Dentist',
             subtitle: 'Allow connected clinics to view your oral health reports.',
             value: _shareData,
-            onChanged: (val) => setState(() => _shareData = val),
+            onChanged: (val) => _updatePrivacySetting(shareData: val),
           )),
           const SizedBox(height: 12),
           
@@ -103,7 +181,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> with Tick
             title: 'Anonymous Analytics',
             subtitle: 'Help us improve Oralytics by sharing anonymous app usage data.',
             value: _anonymousAnalytics,
-            onChanged: (val) => setState(() => _anonymousAnalytics = val),
+            onChanged: (val) => _updatePrivacySetting(anonymousAnalytics: val),
           )),
           const SizedBox(height: 32),
           
@@ -115,7 +193,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> with Tick
             title: 'Public Recovery Stories',
             subtitle: 'Allow others to see your name when you post a community story.',
             value: _publicProfile,
-            onChanged: (val) => setState(() => _publicProfile = val),
+            onChanged: (val) => _updatePrivacySetting(publicProfile: val),
           )),
           const SizedBox(height: 48),
           
@@ -207,6 +285,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> with Tick
     Navigator.of(context, rootNavigator: true).pop(); // dismiss progress dialog
 
     if (res['success'] == true) {
+      await context.read<UserProvider>().logout();
       final prefs = await SharedPreferences.getInstance();
       await prefs.clear();
 

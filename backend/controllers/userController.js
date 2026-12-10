@@ -48,6 +48,11 @@ const getProfile = async (req, res) => {
       isPhoneVerified: user.isPhoneVerified || false,
       oralHealthScore: user.oralHealthScore || 78,
       dentalProfile: user.dentalProfile || {},
+      privacySettings: user.privacySettings || {
+        shareDataWithDentist: true,
+        anonymousAnalytics: true,
+        publicRecoveryStories: false,
+      },
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
@@ -65,7 +70,7 @@ const updateProfile = async (req, res) => {
       return errorResponse(res, 401, 'Unauthorized request.');
     }
 
-    const { name, email, phone, age, gender, dentalProfile } = req.body;
+    const { name, email, phone, age, gender, dentalProfile, privacySettings } = req.body;
 
     let updatedMongoUser = null;
 
@@ -79,6 +84,7 @@ const updateProfile = async (req, res) => {
         if (age) updateFields.age = age;
         if (gender) updateFields.gender = gender;
         if (dentalProfile !== undefined) updateFields.dentalProfile = dentalProfile;
+        if (privacySettings !== undefined) updateFields.privacySettings = privacySettings;
 
         updatedMongoUser = await User.findByIdAndUpdate(
           userId,
@@ -98,6 +104,7 @@ const updateProfile = async (req, res) => {
     if (age) localUser.age = age;
     if (gender) localUser.gender = gender;
     if (dentalProfile !== undefined) localUser.dentalProfile = dentalProfile;
+    if (privacySettings !== undefined) localUser.privacySettings = privacySettings;
     localUser.updatedAt = new Date().toISOString();
     dbStore.saveUser(localUser);
 
@@ -112,7 +119,13 @@ const updateProfile = async (req, res) => {
       gender: resultUser.gender || 'Other',
       isEmailVerified: resultUser.isEmailVerified || false,
       isPhoneVerified: resultUser.isPhoneVerified || false,
+      oralHealthScore: resultUser.oralHealthScore || 78,
       dentalProfile: resultUser.dentalProfile || {},
+      privacySettings: resultUser.privacySettings || {
+        shareDataWithDentist: true,
+        anonymousAnalytics: true,
+        publicRecoveryStories: false,
+      },
       updatedAt: resultUser.updatedAt || new Date().toISOString(),
     };
 
