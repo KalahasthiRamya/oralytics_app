@@ -183,6 +183,7 @@ const aiRoutes = require('./routes/aiRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const communityRoutes = require('./routes/communityRoutes');
 const { protect, admin } = require('./middlewares/authMiddleware');
 
 const app = express();
@@ -378,6 +379,7 @@ app.use('/api/ai', aiLimiter, aiRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/community', communityRoutes);
 
 // Global 404 Route Handler
 app.use((req, res) => {

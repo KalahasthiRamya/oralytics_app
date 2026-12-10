@@ -1306,3 +1306,217 @@ test('adminController.getAllUsers queries live MongoDB users, maps _id to id, an
     assert.equal(res503.body.message, 'Database unavailable');
   });
 });
+
+async function withMockCommunityMongoDeps({
+  readyState = 1,
+  storiesList = [],
+  storyById = null,
+  userDoc = null,
+}, fn) {
+  const mongoose = require('mongoose');
+  const CommunityStory = require('../models/CommunityStory');
+  const User = require('../models/User');
+
+  const hadOwnReadyState = Object.prototype.hasOwnProperty.call(mongoose.connection, 'readyState');
+  const prevReadyStateDesc = hadOwnReadyState
+    ? Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState')
+    : null;
+  const orig = {
+    storyFind: CommunityStory.find,
+    storyCreate: CommunityStory.create,
+    storyFindById: CommunityStory.findById,
+    userFindById: User.findById,
+    requireMongo: process.env.REQUIRE_MONGODB,
+  };
+
+  Object.defineProperty(mongoose.connection, 'readyState', {
+    value: readyState,
+    configurable: true,
+    writable: true,
+  });
+
+  let createdInput = null;
+  CommunityStory.find = () => ({
+    sort() {
+      return this;
+    },
+    lean: async () => storiesList,
+  });
+  CommunityStory.create = async (payload) => {
+    createdInput = payload;
+    return {
+      _id: '6758b52c9e1234567890abcd',
+      ...payload,
+      createdAt: new Date('2026-12-10T12:00:00.000Z'),
+    };
+  };
+  CommunityStory.findById = async (id) => (storyById && String(storyById._id) === String(id) ? storyById : null);
+  User.findById = () => ({
+    select: async () => userDoc,
+  });
+
+  try {
+    await fn({ getCreatedInput: () => createdInput });
+  } finally {
+    if (hadOwnReadyState && prevReadyStateDesc) {
+      Object.defineProperty(mongoose.connection, 'readyState', prevReadyStateDesc);
+    } else {
+      delete mongoose.connection.readyState;
+    }
+    CommunityStory.find = orig.storyFind;
+    CommunityStory.create = orig.storyCreate;
+    CommunityStory.findById = orig.storyFindById;
+    User.findById = orig.userFindById;
+    if (orig.requireMongo === undefined) delete process.env.REQUIRE_MONGODB;
+    else process.env.REQUIRE_MONGODB = orig.requireMongo;
+  }
+}
+
+test('communityController.getStories returns top-level JSON array with optional Bearer flags and offline handling', async () => {
+  const communityController = require('../controllers/communityController');
+  const userId = '6758b52c9e12345678901111';
+  const token = generateAccessToken(userId);
+
+  const sampleDocs = [
+    {
+      _id: '6758b52c9e1234567890aaaa',
+      userId,
+      name: 'Alex',
+      milestone: '30 Days Smoke-Free',
+      story: 'Feeling much healthier already.',
+      likedBy: [userId, '6758b52c9e12345678902222'],
+      isEducationalSample: false,
+      createdAt: new Date('2026-12-09T10:00:00.000Z'),
+    },
+    {
+      _id: '6758b52c9e1234567890bbbb',
+      userId: '6758b52c9e12345678902222',
+      name: 'Priya',
+      milestone: '60 Days',
+      story: 'Daily water tracking worked!',
+      likedBy: [],
+      isEducationalSample: false,
+      createdAt: new Date('2026-12-08T10:00:00.000Z'),
+    },
+  ];
+
+  // 1. Authenticated viewer gets isLiked & isUserCreated computed accurately
+  await withMockCommunityMongoDeps({ readyState: 1, storiesList: sampleDocs }, async () => {
+    const res = createMockRes();
+    await communityController.getStories({ headers: { authorization: `Bearer ${token}` } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(Array.isArray(res.body), true);
+    assert.equal(res.body.length, 2);
+    assert.equal(res.body[0].id, '6758b52c9e1234567890aaaa');
+    assert.equal(res.body[0].likes, 2);
+    assert.equal(res.body[0].isLiked, true);
+    assert.equal(res.body[0].isUserCreated, true);
+    assert.equal(res.body[1].isLiked, false);
+    assert.equal(res.body[1].isUserCreated, false);
+
+    // 2. Public viewer with invalid/missing token still succeeds with false flags
+    const resPublic = createMockRes();
+    await communityController.getStories({ headers: { authorization: 'Bearer invalid.jwt.token' } }, resPublic);
+    assert.equal(resPublic.statusCode, 200);
+    assert.equal(Array.isArray(resPublic.body), true);
+    assert.equal(resPublic.body[0].isLiked, false);
+    assert.equal(resPublic.body[0].isUserCreated, false);
+  });
+
+  // 3. Disconnected DB returns [] normally and 503 when REQUIRE_MONGODB=true
+  await withMockCommunityMongoDeps({ readyState: 0 }, async () => {
+    delete process.env.REQUIRE_MONGODB;
+    const resOffline = createMockRes();
+    await communityController.getStories({ headers: {} }, resOffline);
+    assert.equal(resOffline.statusCode, 200);
+    assert.deepEqual(resOffline.body, []);
+
+    process.env.REQUIRE_MONGODB = 'true';
+    const res503 = createMockRes();
+    await communityController.getStories({ headers: {} }, res503);
+    assert.equal(res503.statusCode, 503);
+  });
+});
+
+test('communityController.createStory validates payload, persists story, and returns HTTP 201 formatted item', async () => {
+  const communityController = require('../controllers/communityController');
+  const userId = '6758b52c9e12345678903333';
+
+  await withMockCommunityMongoDeps(
+    { readyState: 1, userDoc: { _id: userId, name: 'Resolved DB Name' } },
+    async ({ getCreatedInput }) => {
+      // 1. Empty story rejected with 400
+      const resEmpty = createMockRes();
+      await communityController.createStory({ user: { id: userId }, body: { story: '   ' } }, resEmpty);
+      assert.equal(resEmpty.statusCode, 400);
+
+      // 2. Over-250 char story rejected with 400
+      const resLong = createMockRes();
+      await communityController.createStory({ user: { id: userId }, body: { story: 'a'.repeat(251) } }, resLong);
+      assert.equal(resLong.statusCode, 400);
+
+      // 3. Valid payload creates story with default author name from User when omitted
+      const resOk = createMockRes();
+      await communityController.createStory(
+        {
+          user: { id: userId },
+          body: { milestone: '14 Days Smoke-Free', story: 'Cravings are much weaker now.' },
+        },
+        resOk
+      );
+      assert.equal(resOk.statusCode, 201);
+      assert.equal(resOk.body.id, '6758b52c9e1234567890abcd');
+      assert.equal(resOk.body.name, 'Resolved DB Name');
+      assert.equal(resOk.body.milestone, '14 Days Smoke-Free');
+      assert.equal(resOk.body.likes, 0);
+      assert.equal(resOk.body.isLiked, false);
+      assert.equal(resOk.body.isEducationalSample, false);
+      assert.equal(resOk.body.isUserCreated, true);
+      assert.equal(getCreatedInput().userId, userId);
+    }
+  );
+});
+
+test('communityController.toggleLike validates ObjectId, handles 404, and toggles likedBy cleanly', async () => {
+  const communityController = require('../controllers/communityController');
+  const userId = '6758b52c9e12345678904444';
+  const storyId = '6758b52c9e1234567890eeee';
+
+  const mockStory = {
+    _id: storyId,
+    likedBy: [],
+    saveCalled: 0,
+    async save() {
+      this.saveCalled += 1;
+      return this;
+    },
+  };
+
+  await withMockCommunityMongoDeps({ readyState: 1, storyById: mockStory }, async () => {
+    // 1. Invalid ObjectId (e.g. sample_journey_1 / local_...) -> 400
+    const res400 = createMockRes();
+    await communityController.toggleLike({ user: { id: userId }, params: { id: 'local_12345' } }, res400);
+    assert.equal(res400.statusCode, 400);
+
+    // 2. Non-existent ObjectId -> 404
+    const res404 = createMockRes();
+    await communityController.toggleLike(
+      { user: { id: userId }, params: { id: '6758b52c9e1234567890ffff' } },
+      res404
+    );
+    assert.equal(res404.statusCode, 404);
+
+    // 3. First toggle adds like
+    const resLike = createMockRes();
+    await communityController.toggleLike({ user: { id: userId }, params: { id: storyId } }, resLike);
+    assert.equal(resLike.statusCode, 200);
+    assert.deepEqual(resLike.body, { id: storyId, likes: 1, isLiked: true });
+
+    // 4. Second toggle removes like
+    const resUnlike = createMockRes();
+    await communityController.toggleLike({ user: { id: userId }, params: { id: storyId } }, resUnlike);
+    assert.equal(resUnlike.statusCode, 200);
+    assert.deepEqual(resUnlike.body, { id: storyId, likes: 0, isLiked: false });
+    assert.equal(mockStory.saveCalled, 2);
+  });
+});

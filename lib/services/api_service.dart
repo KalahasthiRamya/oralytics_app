@@ -729,4 +729,98 @@ class ApiService {
     }
     return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Failed to mark notifications read'};
   }
+
+  // ----------------------------------------------------
+  // COMMUNITY STORIES API
+  // ----------------------------------------------------
+  static List<Map<String, dynamic>>? _parseCommunityStoriesBody(String body) {
+    try {
+      final dynamic decoded = jsonDecode(body);
+      final List<dynamic>? rawList = decoded is List
+          ? decoded
+          : (decoded is Map && decoded['data'] is List ? decoded['data'] as List : null);
+      if (rawList == null) return null;
+      return rawList
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    } catch (e) {
+      debugPrint('Community stories JSON parse handled safely: $e');
+      return null;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>?> fetchCommunityStories({
+    http.Client? httpClient,
+  }) async {
+    if (httpClient != null) {
+      for (final base in candidateBaseUrls) {
+        try {
+          final headers = await _getHeaders();
+          final response = await httpClient
+              .get(Uri.parse('$base/community/stories'), headers: headers)
+              .timeout(requestTimeout);
+          if (response.statusCode == 200) {
+            return _parseCommunityStoriesBody(response.body);
+          }
+          return null;
+        } catch (e) {
+          debugPrint('Community stories fetch handled safely: $e');
+        }
+      }
+      return null;
+    }
+
+    final res = await _safeGet('/community/stories');
+    if (res != null && res.statusCode == 200) {
+      return _parseCommunityStoriesBody(res.body);
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> createCommunityStory({
+    required String name,
+    required String milestone,
+    required String story,
+  }) async {
+    final res = await _safePost('/community/stories', {
+      'name': name,
+      'milestone': milestone,
+      'story': story,
+    });
+    if (res != null && (res.statusCode == 201 || res.statusCode == 200)) {
+      try {
+        final dynamic decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          final storyData = decoded['data'] is Map
+              ? Map<String, dynamic>.from(decoded['data'] as Map)
+              : Map<String, dynamic>.from(decoded);
+          return {'success': true, 'story': storyData};
+        }
+      } catch (_) {}
+    }
+    return {
+      'success': false,
+      'statusCode': res?.statusCode ?? 503,
+      'message': 'Failed to create community story',
+    };
+  }
+
+  static Future<Map<String, dynamic>> toggleCommunityStoryLike(String storyId) async {
+    final encodedId = Uri.encodeComponent(storyId);
+    final res = await _safePost('/community/stories/$encodedId/like', {});
+    if (res != null && res.statusCode == 200) {
+      try {
+        final dynamic decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          return {'success': true, 'data': Map<String, dynamic>.from(decoded)};
+        }
+      } catch (_) {}
+    }
+    return {
+      'success': false,
+      'statusCode': res?.statusCode ?? 503,
+      'message': 'Failed to toggle community story like',
+    };
+  }
 }

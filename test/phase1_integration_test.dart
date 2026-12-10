@@ -1032,5 +1032,133 @@ void main() {
 
       await tester.pumpWidget(const SizedBox());
     });
+
+    testWidgets('CommunityStoriesScreen loads remote API list, deduplicates synced stories, and syncs create/like with offline fallback', (tester) async {
+      // Seed cache with one already-synced server story and one unsynced local note
+      SharedPreferences.setMockInitialValues({
+        'isLoggedIn': false,
+        'access_token': 'community_test_jwt',
+        'user_name': 'Community Tester',
+        CommunityStoriesScreen.storageKey: jsonEncode([
+          {
+            'id': '6758b52c9e1234567890aaaa',
+            'name': 'Old Cached Name',
+            'milestone': '30 Days',
+            'story': 'Cached synced story',
+            'likes': 1,
+            'isLiked': false,
+            'isUserCreated': true,
+            'isEducationalSample': false,
+          },
+          {
+            'id': 'local_9999',
+            'name': 'Offline Note',
+            'milestone': '7 Days',
+            'story': 'Unsynced offline reflection',
+            'likes': 0,
+            'isLiked': false,
+            'isUserCreated': true,
+            'isEducationalSample': false,
+          },
+        ]),
+      });
+
+      final prefs = await SharedPreferences.getInstance();
+      final calledEndpoints = <String>[];
+
+      ApiService.debugCandidateBaseUrlsOverride = ['https://mock.oralytics.test/api'];
+      ApiService.debugHttpClientOverride = _MockClient((req) async {
+        calledEndpoints.add('${req.method} ${req.url.path}');
+        if (req.method == 'GET' && req.url.path.endsWith('/community/stories')) {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': '6758b52c9e1234567890aaaa',
+                'name': 'Synced Author',
+                'milestone': '45 Days',
+                'story': 'Updated server story',
+                'likes': 4,
+                'isLiked': false,
+                'isUserCreated': true,
+                'isEducationalSample': false,
+              },
+            ]),
+            200,
+          );
+        }
+        if (req.method == 'POST' && req.url.path.endsWith('/community/stories')) {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'id': '6758b52c9e1234567890bbbb',
+              'name': body['name'],
+              'milestone': body['milestone'],
+              'story': body['story'],
+              'likes': 0,
+              'isLiked': false,
+              'isUserCreated': true,
+              'isEducationalSample': false,
+            }),
+            201,
+          );
+        }
+        if (req.method == 'POST' && req.url.path.endsWith('/community/stories/6758b52c9e1234567890bbbb/like')) {
+          return http.Response(
+            jsonEncode({'id': '6758b52c9e1234567890bbbb', 'likes': 1, 'isLiked': true}),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => UserProvider(prefs)),
+            ChangeNotifierProvider(create: (_) => HealthProvider(prefs, syncOnStart: false)),
+          ],
+          child: MaterialApp(home: CommunityStoriesScreen(prefs: prefs)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Remote list loaded, synced story deduplicated, unsynced local_ note preserved
+      expect(calledEndpoints, contains('GET /api/community/stories'));
+      expect(find.text('Updated server story'), findsOneWidget);
+      expect(find.text('Cached synced story'), findsNothing);
+      expect(find.text('Unsynced offline reflection'), findsOneWidget);
+
+      // Share story online via POST /api/community/stories
+      await tester.tap(find.text('Share My Story'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Shared from Flutter integration test');
+      await tester.tap(find.text('Save Note Locally'));
+      await tester.pumpAndSettle();
+
+      expect(calledEndpoints, contains('POST /api/community/stories'));
+      expect(find.text('Shared from Flutter integration test'), findsOneWidget);
+
+      // Like the newly created server story -> calls POST /like
+      await tester.tap(find.byIcon(Icons.favorite_border).first);
+      await tester.pumpAndSettle();
+      expect(calledEndpoints, contains('POST /api/community/stories/6758b52c9e1234567890bbbb/like'));
+      expect(find.text('1 Likes'), findsOneWidget);
+
+      // Offline fallback: when POST returns 503, still saves a local_ note gracefully
+      ApiService.debugHttpClientOverride = _MockClient((req) async {
+        return http.Response(jsonEncode({'success': false}), 503);
+      });
+      await tester.tap(find.text('Share My Story'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Offline fallback note');
+      await tester.tap(find.text('Save Note Locally'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Offline fallback note'), findsOneWidget);
+      final cached = CommunityStoriesScreen.loadCachedStories(prefs);
+      expect(cached.any((s) => s['story'] == 'Offline fallback note' && (s['id'] as String).startsWith('local_')), isTrue);
+
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 }
