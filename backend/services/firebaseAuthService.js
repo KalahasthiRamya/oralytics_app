@@ -1,5 +1,6 @@
 const { initializeApp, cert, getApps, getApp, deleteApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
+const { getFirestore } = require('firebase-admin/firestore');
 
 const REQUIRED_SERVICE_ACCOUNT_FIELDS = ['project_id', 'client_email', 'private_key'];
 
@@ -248,6 +249,61 @@ async function deleteUserByUid(firebaseUid) {
   }
 }
 
+async function deleteUserFirestoreData(firebaseUid, options = {}) {
+  const uid = typeof firebaseUid === 'string' ? firebaseUid.trim() : '';
+  if (!uid) {
+    return {
+      deleted: false,
+      reason: 'MISSING_UID',
+      error: 'Valid Firebase UID is required.',
+    };
+  }
+
+  let appState;
+  try {
+    appState = getOrInitializeFirebaseApp();
+  } catch (configErr) {
+    console.error(configErr.message);
+    return {
+      deleted: false,
+      reason: 'FIREBASE_CONFIG_ERROR',
+      error: 'Firebase service account configuration is invalid.',
+    };
+  }
+
+  if (appState.hasServiceAccount !== true) {
+    return {
+      deleted: false,
+      reason: 'SERVICE_ACCOUNT_REQUIRED',
+      error: 'Firebase Admin service-account credentials are required.',
+    };
+  }
+
+  try {
+    const resolveFirestore =
+      typeof options.firestoreResolver === 'function'
+        ? options.firestoreResolver
+        : (app) => (app && typeof app.firestore === 'function' ? app.firestore() : getFirestore(app));
+
+    const db = resolveFirestore(appState.app);
+    await Promise.all([
+      db.collection('users').doc(uid).delete(),
+      db.collection('health_data').doc(uid).delete(),
+    ]);
+
+    return {
+      deleted: true,
+      uid,
+    };
+  } catch (err) {
+    return {
+      deleted: false,
+      reason: (err && err.code) || 'FIRESTORE_DELETE_FAILED',
+      error: (err && err.message) || 'Failed to delete Firestore user documents.',
+    };
+  }
+}
+
 async function _resetFirebaseStateForTesting() {
   initializedWithCredential = false;
   authClientResolver = (app) => getAuth(app);
@@ -262,6 +318,7 @@ function _setAuthClientResolverForTesting(resolver) {
 module.exports = {
   verifyIdToken,
   deleteUserByUid,
+  deleteUserFirestoreData,
   getOrInitializeFirebaseApp,
   parseServiceAccount,
   _resetFirebaseStateForTesting,

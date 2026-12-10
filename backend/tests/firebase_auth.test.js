@@ -1155,3 +1155,87 @@ test('firebaseAuthService.deleteUserByUid enforces credentials, supports idempot
     }
   );
 });
+
+test('firebaseAuthService.deleteUserFirestoreData enforces credentials, deletes users/{uid} and health_data/{uid}, and handles errors safely', async () => {
+  // 1. Missing UID -> MISSING_UID
+  const emptyRes = await firebaseAuthService.deleteUserFirestoreData('   ');
+  assert.equal(emptyRes.deleted, false);
+  assert.equal(emptyRes.reason, 'MISSING_UID');
+
+  // 2. Missing service-account credentials -> SERVICE_ACCOUNT_REQUIRED without invoking firestoreResolver
+  await withFirebaseConfigEnv(
+    {
+      FIREBASE_PROJECT_ID: 'oralytics-977ea',
+      FIREBASE_SERVICE_ACCOUNT_KEY: undefined,
+      GOOGLE_APPLICATION_CREDENTIALS: undefined,
+    },
+    async () => {
+      let resolverCalled = false;
+      const res = await firebaseAuthService.deleteUserFirestoreData('uid_no_creds', {
+        firestoreResolver: () => {
+          resolverCalled = true;
+          return {};
+        },
+      });
+      assert.equal(res.deleted, false);
+      assert.equal(res.reason, 'SERVICE_ACCOUNT_REQUIRED');
+      assert.equal(resolverCalled, false);
+    }
+  );
+
+  // 3. Valid credentials -> deletes users/{uid} and health_data/{uid}; handles errors without throwing
+  const { privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const saJson = JSON.stringify({
+    type: 'service_account',
+    project_id: 'oralytics-977ea',
+    private_key_id: 'fs-delete-test-key',
+    private_key: privateKey,
+    client_email: 'firebase-adminsdk@oralytics-977ea.iam.gserviceaccount.com',
+  });
+
+  await withFirebaseConfigEnv(
+    {
+      FIREBASE_PROJECT_ID: 'oralytics-977ea',
+      FIREBASE_SERVICE_ACCOUNT_KEY: saJson,
+      GOOGLE_APPLICATION_CREDENTIALS: undefined,
+    },
+    async () => {
+      const deletedPaths = [];
+      const okRes = await firebaseAuthService.deleteUserFirestoreData('uid_fs_123', {
+        firestoreResolver: () => ({
+          collection: (col) => ({
+            doc: (docId) => ({
+              delete: async () => {
+                deletedPaths.push(`${col}/${docId}`);
+              },
+            }),
+          }),
+        }),
+      });
+      assert.equal(okRes.deleted, true);
+      assert.equal(okRes.uid, 'uid_fs_123');
+      assert.deepEqual(deletedPaths.sort(), ['health_data/uid_fs_123', 'users/uid_fs_123']);
+
+      const errRes = await firebaseAuthService.deleteUserFirestoreData('uid_fs_err', {
+        firestoreResolver: () => ({
+          collection: () => ({
+            doc: () => ({
+              delete: async () => {
+                const err = new Error('Firestore permission denied');
+                err.code = 'permission-denied';
+                throw err;
+              },
+            }),
+          }),
+        }),
+      });
+      assert.equal(errRes.deleted, false);
+      assert.equal(errRes.reason, 'permission-denied');
+      assert.match(errRes.error, /permission denied/i);
+    }
+  );
+});

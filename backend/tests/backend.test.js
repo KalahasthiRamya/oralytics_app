@@ -534,6 +534,7 @@ async function withMockDeleteAccountDeps({
   mongoUser = null,
   onDeleteFailModel = null,
   deleteUserByUidMock = null,
+  deleteUserFirestoreDataMock = null,
 }, fn) {
   const dbConfig = require('../config/db');
   const User = require('../models/User');
@@ -547,6 +548,7 @@ async function withMockDeleteAccountDeps({
   const orig = {
     isDbConnected: dbConfig.isDbConnected,
     deleteUserByUid: firebaseAuthService.deleteUserByUid,
+    deleteUserFirestoreData: firebaseAuthService.deleteUserFirestoreData,
     userFindById: User.findById,
     userFindByIdAndDelete: User.findByIdAndDelete,
     smokingDeleteMany: SmokingHabit.deleteMany,
@@ -565,6 +567,13 @@ async function withMockDeleteAccountDeps({
       return deleteUserByUidMock(uid);
     };
   }
+  firebaseAuthService.deleteUserFirestoreData = async (uid) => {
+    calls.push(`firestore:${uid}`);
+    if (deleteUserFirestoreDataMock) {
+      return deleteUserFirestoreDataMock(uid);
+    }
+    return { deleted: true, uid };
+  };
   User.findById = (id) => ({
     select: async () => (mongoUser && String(mongoUser._id) === String(id) ? mongoUser : null),
   });
@@ -595,6 +604,7 @@ async function withMockDeleteAccountDeps({
   } finally {
     dbConfig.isDbConnected = orig.isDbConnected;
     firebaseAuthService.deleteUserByUid = orig.deleteUserByUid;
+    firebaseAuthService.deleteUserFirestoreData = orig.deleteUserFirestoreData;
     User.findById = orig.userFindById;
     User.findByIdAndDelete = orig.userFindByIdAndDelete;
     SmokingHabit.deleteMany = orig.smokingDeleteMany;
@@ -636,6 +646,7 @@ test('deleteAccount deletes Firebase Auth before MongoDB + all 6 collections + d
       assert.equal(res.statusCode, 200);
       assert.equal(res.body.success, true);
       assert.equal(calls[0], `firebase:${firebaseUid}`);
+      assert.equal(calls[1], `firestore:${firebaseUid}`);
       assert.ok(calls.includes(`mongo:User:${userId}`));
       assert.ok(calls.includes(`mongo:SmokingHabit:${userId}`));
       assert.ok(calls.includes(`mongo:AlcoholHabit:${userId}`));
@@ -685,7 +696,7 @@ test('deleteAccount handles already-missing Firebase user idempotently and clean
       await userController.deleteAccount({ user: { id: userId } }, res);
       assert.equal(res.statusCode, 200);
       assert.equal(res.body.success, true);
-      assert.deepEqual(calls, [`firebase:${firebaseUid}`]);
+      assert.deepEqual(calls, [`firebase:${firebaseUid}`, `firestore:${firebaseUid}`]);
       assert.equal(dbStore.getUserById(userId), undefined);
     }
   );
@@ -1060,4 +1071,238 @@ test('updateProfile returns 409/400/503 on MongoDB duplicate-key, validation, an
   } finally {
     dbStore.deleteUser(userId);
   }
+});
+
+test('deleteAccount still deletes MongoDB and dbStore when best-effort Firestore cleanup fails', async () => {
+  const userController = require('../controllers/userController');
+  const userId = `del_fs_warn_${Date.now()}`;
+  const firebaseUid = `fb_fs_warn_${Date.now()}`;
+
+  dbStore.saveUser({
+    id: userId,
+    firebaseUid,
+    name: 'Firestore Warn User',
+    email: `fswarn_${Date.now()}@oralytics.test`,
+    isEmailVerified: true,
+  });
+
+  await withMockDeleteAccountDeps(
+    {
+      dbOnline: true,
+      mongoUser: { _id: userId, firebaseUid, email: 'fswarn@oralytics.test' },
+      deleteUserByUidMock: async (uid) => ({ deleted: true, uid, alreadyMissing: false }),
+      deleteUserFirestoreDataMock: async () => ({
+        deleted: false,
+        reason: 'FIRESTORE_DELETE_FAILED',
+        error: 'Simulated Firestore timeout',
+      }),
+    },
+    async ({ calls }) => {
+      const res = createMockRes();
+      await userController.deleteAccount({ user: { id: userId, firebaseUid } }, res);
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.success, true);
+      assert.equal(calls[0], `firebase:${firebaseUid}`);
+      assert.equal(calls[1], `firestore:${firebaseUid}`);
+      assert.ok(calls.includes(`mongo:User:${userId}`));
+      assert.equal(dbStore.getUserById(userId), undefined);
+    }
+  );
+});
+
+async function withMockAdminMongoDeps({
+  readyState = 1,
+  userCount = 0,
+  activeUsersCount = 0,
+  assessmentCount = 0,
+  assessmentAvg = [],
+  userAvg = [],
+  smokingLogsAgg = [],
+  allUsersList = [],
+}, fn) {
+  const mongoose = require('mongoose');
+  const User = require('../models/User');
+  const HealthAssessment = require('../models/HealthAssessment');
+  const SmokingHabit = require('../models/SmokingHabit');
+
+  const hadOwnReadyState = Object.prototype.hasOwnProperty.call(mongoose.connection, 'readyState');
+  const prevReadyStateDesc = hadOwnReadyState
+    ? Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState')
+    : null;
+  const orig = {
+    userCountDocuments: User.countDocuments,
+    userAggregate: User.aggregate,
+    userFind: User.find,
+    assessmentCountDocuments: HealthAssessment.countDocuments,
+    assessmentAggregate: HealthAssessment.aggregate,
+    smokingAggregate: SmokingHabit.aggregate,
+    requireMongo: process.env.REQUIRE_MONGODB,
+  };
+
+  Object.defineProperty(mongoose.connection, 'readyState', {
+    value: readyState,
+    configurable: true,
+    writable: true,
+  });
+
+  let userFindQueryArgs = null;
+  User.countDocuments = async (filter) => (filter && filter.updatedAt ? activeUsersCount : userCount);
+  User.aggregate = async () => userAvg;
+  User.find = () => ({
+    select(fields) {
+      userFindQueryArgs = { ...(userFindQueryArgs || {}), fields };
+      return this;
+    },
+    sort(sortSpec) {
+      userFindQueryArgs = { ...(userFindQueryArgs || {}), sortSpec };
+      return this;
+    },
+    lean: async () => allUsersList,
+  });
+  HealthAssessment.countDocuments = async () => assessmentCount;
+  HealthAssessment.aggregate = async () => assessmentAvg;
+  SmokingHabit.aggregate = async () => smokingLogsAgg;
+
+  try {
+    await fn({ getUserFindQueryArgs: () => userFindQueryArgs });
+  } finally {
+    if (hadOwnReadyState && prevReadyStateDesc) {
+      Object.defineProperty(mongoose.connection, 'readyState', prevReadyStateDesc);
+    } else {
+      delete mongoose.connection.readyState;
+    }
+    User.countDocuments = orig.userCountDocuments;
+    User.aggregate = orig.userAggregate;
+    User.find = orig.userFind;
+    HealthAssessment.countDocuments = orig.assessmentCountDocuments;
+    HealthAssessment.aggregate = orig.assessmentAggregate;
+    SmokingHabit.aggregate = orig.smokingAggregate;
+    if (orig.requireMongo === undefined) delete process.env.REQUIRE_MONGODB;
+    else process.env.REQUIRE_MONGODB = orig.requireMongo;
+  }
+}
+
+test('adminController.getDashboardStats queries live MongoDB metrics without hardcoded values and handles fallbacks/503', async () => {
+  const adminController = require('../controllers/adminController');
+
+  // 1. Live MongoDB metrics (no hardcoded 82 / 1420)
+  const threeDaysAgo = new Date(Date.now() - 3 * 86400000 - 1000);
+  const fiveDaysAgo = new Date(Date.now() - 5 * 86400000 - 1000);
+  await withMockAdminMongoDeps(
+    {
+      readyState: 1,
+      userCount: 14,
+      activeUsersCount: 6,
+      assessmentCount: 9,
+      assessmentAvg: [{ _id: null, avgScore: 76.44 }],
+      smokingLogsAgg: [
+        { _id: 'u1', latestLoggedAt: threeDaysAgo },
+        { _id: 'u2', latestLoggedAt: fiveDaysAgo },
+      ],
+    },
+    async () => {
+      const res = createMockRes();
+      await adminController.getDashboardStats({}, res);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.success, true);
+      assert.equal(res.body.data.totalUsers, 14);
+      assert.equal(res.body.data.activeUsersToday, 6);
+      assert.equal(res.body.data.totalAssessmentsCompleted, 9);
+      assert.equal(res.body.data.averageOralHealthScore, 76.4);
+      assert.equal(res.body.data.smokeFreeDaysLoggedTotal, 8);
+    }
+  );
+
+  // 2. Fallback to User.oralHealthScore when 0 assessments exist, and 0 smokeFreeDays when no logs exist
+  await withMockAdminMongoDeps(
+    {
+      readyState: 1,
+      userCount: 3,
+      activeUsersCount: 1,
+      assessmentCount: 0,
+      assessmentAvg: [],
+      userAvg: [{ _id: null, avgScore: 89.26 }],
+      smokingLogsAgg: [],
+    },
+    async () => {
+      const res = createMockRes();
+      await adminController.getDashboardStats({}, res);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.data.averageOralHealthScore, 89.3);
+      assert.equal(res.body.data.smokeFreeDaysLoggedTotal, 0);
+    }
+  );
+
+  // 3. Returns 0 average when 0 users and 0 assessments exist
+  await withMockAdminMongoDeps(
+    {
+      readyState: 1,
+      userCount: 0,
+      activeUsersCount: 0,
+      assessmentCount: 0,
+      assessmentAvg: [],
+      userAvg: [],
+      smokingLogsAgg: [],
+    },
+    async () => {
+      const res = createMockRes();
+      await adminController.getDashboardStats({}, res);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.data.averageOralHealthScore, 0);
+      assert.equal(res.body.data.smokeFreeDaysLoggedTotal, 0);
+    }
+  );
+
+  // 4. Returns 503 when disconnected and REQUIRE_MONGODB=true
+  await withMockAdminMongoDeps({ readyState: 0 }, async () => {
+    process.env.REQUIRE_MONGODB = 'true';
+    const res503 = createMockRes();
+    await adminController.getDashboardStats({}, res503);
+    assert.equal(res503.statusCode, 503);
+    assert.equal(res503.body.success, false);
+    assert.equal(res503.body.message, 'Database unavailable');
+  });
+});
+
+test('adminController.getAllUsers queries live MongoDB users, maps _id to id, and rejects 503 when required', async () => {
+  const adminController = require('../controllers/adminController');
+  const created = new Date('2026-01-15T10:00:00.000Z');
+
+  await withMockAdminMongoDeps(
+    {
+      readyState: 1,
+      allUsersList: [
+        {
+          _id: 'mongo_user_1',
+          name: 'Admin Listed User',
+          email: 'listed@oralytics.test',
+          phone: '+15550001111',
+          age: '31',
+          gender: 'Female',
+          createdAt: created,
+        },
+      ],
+    },
+    async ({ getUserFindQueryArgs }) => {
+      const res = createMockRes();
+      await adminController.getAllUsers({}, res);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.success, true);
+      assert.equal(res.body.data.length, 1);
+      assert.equal(res.body.data[0].id, 'mongo_user_1');
+      assert.equal(res.body.data[0]._id, undefined);
+      assert.equal(res.body.data[0].email, 'listed@oralytics.test');
+      assert.equal(getUserFindQueryArgs().fields, '_id name email phone age gender createdAt');
+      assert.deepEqual(getUserFindQueryArgs().sortSpec, { createdAt: -1 });
+    }
+  );
+
+  await withMockAdminMongoDeps({ readyState: 0 }, async () => {
+    process.env.REQUIRE_MONGODB = 'true';
+    const res503 = createMockRes();
+    await adminController.getAllUsers({}, res503);
+    assert.equal(res503.statusCode, 503);
+    assert.equal(res503.body.message, 'Database unavailable');
+  });
 });

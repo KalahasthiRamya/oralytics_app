@@ -260,6 +260,15 @@ const deleteAccount = async (req, res) => {
           'Failed to delete Firebase authentication account. Local data was preserved.';
         return errorResponse(res, statusCode, message);
       }
+
+      if (typeof firebaseAuthService.deleteUserFirestoreData === 'function') {
+        const fsDeleteRes = await firebaseAuthService.deleteUserFirestoreData(resolvedFirebaseUid);
+        if (!fsDeleteRes || fsDeleteRes.deleted !== true) {
+          console.warn(
+            `[DELETE ACCOUNT] Best-effort Firestore cleanup did not complete (${fsDeleteRes?.reason || 'UNKNOWN_ERROR'}).`
+          );
+        }
+      }
     }
 
     // Purge MongoDB user and all six related collections strictly (do not mask errors).
