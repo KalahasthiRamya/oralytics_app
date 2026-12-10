@@ -279,13 +279,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
       
       final userProvider = context.read<UserProvider>();
       final success = await userProvider.updateProfile(
-        _nameController.text.trim(), 
-        _emailController.text.trim(),
+        _nameController.text.trim(),
+        userProvider.email,
         _phoneController.text.trim(),
         _ageController.text.trim(),
         _selectedGender ?? 'Other',
       );
-      
+
       if (mounted) {
         if (success) {
           setState(() => _saveState = 2); // Success
@@ -302,8 +302,11 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
         } else {
           setState(() => _saveState = 0);
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Unable to save your changes. Please try again.'),
+            SnackBar(
+              content: Text(
+                userProvider.lastProfileUpdateError ??
+                    'Unable to save your changes. Please try again.',
+              ),
               backgroundColor: Colors.red,
             ),
           );
@@ -433,10 +436,16 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
                     child: TextFormField(
                       controller: _emailController,
                       focusNode: _emailFocus,
+                      readOnly: true,
+                      enableInteractiveSelection: true,
                       keyboardType: TextInputType.emailAddress,
                       decoration: InputDecoration(
                         labelText: 'Email Address',
+                        helperText:
+                            'Managed through verified Firebase Authentication and cannot be changed here.',
+                        helperMaxLines: 2,
                         prefixIcon: const Icon(Icons.email_outlined),
+                        suffixIcon: const Icon(Icons.lock_outline, size: 18),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
                       ),
                       validator: (val) {

@@ -10,6 +10,7 @@ import 'package:oralytics_app/providers/theme_provider.dart';
 import 'package:oralytics_app/providers/user_provider.dart';
 import 'package:oralytics_app/screens/assessment_screen.dart';
 import 'package:oralytics_app/screens/community_stories_screen.dart';
+import 'package:oralytics_app/screens/edit_profile_screen.dart';
 import 'package:oralytics_app/screens/email_verification_screen.dart';
 import 'package:oralytics_app/screens/forgot_password_screen.dart';
 import 'package:oralytics_app/screens/home_screen.dart';
@@ -835,6 +836,98 @@ void main() {
       expect(prefs.getBool('isLoggedIn'), isFalse);
       expect(prefs.getString('access_token'), isNull);
       expect(prefs.getString('refresh_token'), isNull);
+    });
+
+    testWidgets('EditProfileScreen locks email as read-only and UserProvider surfaces backend rejection without corrupting email', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'isLoggedIn': true,
+        'access_token': 'valid_access_token',
+        'user_uid': 'user_edit_1',
+        'user_name': 'Verified User',
+        'user_email': 'verified.user@oralytics.test',
+        'user_phone': '+919876543210',
+        'user_age': '29',
+        'user_gender': 'Female',
+      });
+
+      ApiService.debugCandidateBaseUrlsOverride = ['https://mock.oralytics.test/api'];
+      ApiService.debugHttpClientOverride = _MockClient((req) async {
+        if (req.url.path.endsWith('/user/profile') && req.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'id': 'user_edit_1',
+                'name': 'Verified User',
+                'email': 'verified.user@oralytics.test',
+                'phone': '+919876543210',
+                'age': '29',
+                'gender': 'Female',
+              },
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/user/profile') && req.method == 'POST') {
+          return http.Response(
+            jsonEncode({
+              'success': false,
+              'message': 'Email address cannot be modified directly. Email changes must be completed through verified Firebase Authentication.',
+            }),
+            400,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final prefs = await SharedPreferences.getInstance();
+      final userProvider = UserProvider(prefs);
+
+      // Direct provider check: attempting to change email fails and keeps stored email intact
+      final rejectedDirect = await userProvider.updateProfile(
+        'Attempt Name',
+        'spoofed@oralytics.test',
+      );
+      expect(rejectedDirect, isFalse);
+      expect(userProvider.email, 'verified.user@oralytics.test');
+      expect(userProvider.name, 'Verified User');
+      expect(prefs.getString('user_email'), 'verified.user@oralytics.test');
+      expect(userProvider.lastProfileUpdateError, contains('Firebase Authentication'));
+
+      // Direct provider check: backend HTTP 400 error surfaces actual message without overwriting prefs
+      final rejectedServer = await userProvider.updateProfile(
+        'Server Reject Name',
+        'verified.user@oralytics.test',
+      );
+      expect(rejectedServer, isFalse);
+      expect(userProvider.name, 'Verified User');
+      expect(userProvider.lastProfileUpdateError, contains('Email address cannot be modified directly'));
+
+      // Widget check: EditProfileScreen email TextField is read-only with verification helper text
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<UserProvider>.value(value: userProvider),
+            ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider(prefs)),
+          ],
+          child: const MaterialApp(home: EditProfileScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Managed through verified Firebase Authentication and cannot be changed here.'),
+        findsOneWidget,
+      );
+      final emailField = tester.widget<TextField>(
+        find.descendant(
+          of: find.widgetWithText(TextFormField, 'Email Address'),
+          matching: find.byType(TextField),
+        ),
+      );
+      expect(emailField.readOnly, isTrue);
+
+      await tester.pumpWidget(const SizedBox());
     });
   });
 }

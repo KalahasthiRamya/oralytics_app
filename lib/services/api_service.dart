@@ -313,10 +313,39 @@ class ApiService {
 
   static Future<Map<String, dynamic>> updateProfile(Map<String, dynamic> profileData) async {
     final res = await _safePost('/user/profile', profileData);
-    if (res != null && res.statusCode == 200) {
-      return jsonDecode(res.body);
+    if (res != null) {
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          final payload = Map<String, dynamic>.from(decoded);
+          final isSuccess =
+              res.statusCode >= 200 && res.statusCode < 300 && payload['success'] == true;
+          return {
+            'success': isSuccess,
+            'statusCode': res.statusCode,
+            'message': payload['message']?.toString() ??
+                (isSuccess ? 'Profile updated successfully' : 'Profile update failed'),
+            if (payload['data'] != null) 'data': payload['data'],
+          };
+        }
+      } catch (_) {
+        return {
+          'success': false,
+          'statusCode': res.statusCode,
+          'message': 'Invalid server response (${res.statusCode}).',
+        };
+      }
+      return {
+        'success': false,
+        'statusCode': res.statusCode,
+        'message': 'Profile update failed (${res.statusCode}).',
+      };
     }
-    return {'success': false, 'message': 'Profile update failed'};
+    return {
+      'success': false,
+      'statusCode': 503,
+      'message': 'Unable to connect to server.',
+    };
   }
 
   static Future<Map<String, dynamic>> deleteAccount() async {

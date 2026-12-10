@@ -528,3 +528,536 @@ test('phone OTP, social OAuth, and legacy Nodemailer password-reset endpoints ar
 
   assert.equal(dbStore.getUsers().length, initialCount);
 });
+
+async function withMockDeleteAccountDeps({
+  dbOnline = false,
+  mongoUser = null,
+  onDeleteFailModel = null,
+  deleteUserByUidMock = null,
+}, fn) {
+  const dbConfig = require('../config/db');
+  const User = require('../models/User');
+  const SmokingHabit = require('../models/SmokingHabit');
+  const AlcoholHabit = require('../models/AlcoholHabit');
+  const WaterTracking = require('../models/WaterTracking');
+  const BrushingTracking = require('../models/BrushingTracking');
+  const HealthAssessment = require('../models/HealthAssessment');
+  const AIChatHistory = require('../models/AIChatHistory');
+
+  const orig = {
+    isDbConnected: dbConfig.isDbConnected,
+    deleteUserByUid: firebaseAuthService.deleteUserByUid,
+    userFindById: User.findById,
+    userFindByIdAndDelete: User.findByIdAndDelete,
+    smokingDeleteMany: SmokingHabit.deleteMany,
+    alcoholDeleteMany: AlcoholHabit.deleteMany,
+    waterDeleteMany: WaterTracking.deleteMany,
+    brushingDeleteMany: BrushingTracking.deleteMany,
+    assessmentDeleteMany: HealthAssessment.deleteMany,
+    chatDeleteMany: AIChatHistory.deleteMany,
+  };
+
+  const calls = [];
+  dbConfig.isDbConnected = () => dbOnline;
+  if (deleteUserByUidMock) {
+    firebaseAuthService.deleteUserByUid = async (uid) => {
+      calls.push(`firebase:${uid}`);
+      return deleteUserByUidMock(uid);
+    };
+  }
+  User.findById = (id) => ({
+    select: async () => (mongoUser && String(mongoUser._id) === String(id) ? mongoUser : null),
+  });
+  User.findByIdAndDelete = async (id) => {
+    calls.push(`mongo:User:${id}`);
+    if (onDeleteFailModel === 'User') throw new Error('Simulated Mongo User delete error');
+    return { _id: id };
+  };
+
+  const childModels = [
+    ['SmokingHabit', SmokingHabit],
+    ['AlcoholHabit', AlcoholHabit],
+    ['WaterTracking', WaterTracking],
+    ['BrushingTracking', BrushingTracking],
+    ['HealthAssessment', HealthAssessment],
+    ['AIChatHistory', AIChatHistory],
+  ];
+  for (const [name, model] of childModels) {
+    model.deleteMany = async (filter) => {
+      calls.push(`mongo:${name}:${filter.userId}`);
+      if (onDeleteFailModel === name) throw new Error(`Simulated ${name} deleteMany failure`);
+      return { deletedCount: 1 };
+    };
+  }
+
+  try {
+    await fn({ calls });
+  } finally {
+    dbConfig.isDbConnected = orig.isDbConnected;
+    firebaseAuthService.deleteUserByUid = orig.deleteUserByUid;
+    User.findById = orig.userFindById;
+    User.findByIdAndDelete = orig.userFindByIdAndDelete;
+    SmokingHabit.deleteMany = orig.smokingDeleteMany;
+    AlcoholHabit.deleteMany = orig.alcoholDeleteMany;
+    WaterTracking.deleteMany = orig.waterDeleteMany;
+    BrushingTracking.deleteMany = orig.brushingDeleteMany;
+    HealthAssessment.deleteMany = orig.assessmentDeleteMany;
+    AIChatHistory.deleteMany = orig.chatDeleteMany;
+  }
+}
+
+test('deleteAccount deletes Firebase Auth before MongoDB + all 6 collections + dbStore and invalidates old tokens', async () => {
+  const userController = require('../controllers/userController');
+  const userId = `del_mongo_uid_${Date.now()}`;
+  const firebaseUid = `fb_del_uid_${Date.now()}`;
+
+  dbStore.saveUser({
+    id: userId,
+    firebaseUid,
+    name: 'Delete Me User',
+    email: `delete_${Date.now()}@oralytics.test`,
+    isEmailVerified: true,
+  });
+  dbStore.saveHabit({ userId, type: 'smoke', data: { count: 1 } });
+
+  const oldToken = generateAccessToken(userId);
+  const oldRefresh = generateRefreshToken(userId);
+
+  await withMockDeleteAccountDeps(
+    {
+      dbOnline: true,
+      mongoUser: { _id: userId, firebaseUid, email: 'delete@oralytics.test' },
+      deleteUserByUidMock: async (uid) => ({ deleted: true, uid, alreadyMissing: false }),
+    },
+    async ({ calls }) => {
+      const res = createMockRes();
+      await userController.deleteAccount({ user: { id: userId, firebaseUid } }, res);
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.success, true);
+      assert.equal(calls[0], `firebase:${firebaseUid}`);
+      assert.ok(calls.includes(`mongo:User:${userId}`));
+      assert.ok(calls.includes(`mongo:SmokingHabit:${userId}`));
+      assert.ok(calls.includes(`mongo:AlcoholHabit:${userId}`));
+      assert.ok(calls.includes(`mongo:WaterTracking:${userId}`));
+      assert.ok(calls.includes(`mongo:BrushingTracking:${userId}`));
+      assert.ok(calls.includes(`mongo:HealthAssessment:${userId}`));
+      assert.ok(calls.includes(`mongo:AIChatHistory:${userId}`));
+      assert.equal(dbStore.getUserById(userId), undefined);
+      assert.equal(dbStore.getHabitsByUserId(userId).length, 0);
+    }
+  );
+
+  // Old JWT & refresh token are rejected after deletion
+  const protectRes = createMockRes();
+  let nextCalled = false;
+  await protect({ headers: { authorization: `Bearer ${oldToken}` } }, protectRes, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(protectRes.statusCode, 401);
+
+  const refreshRes = createMockRes();
+  await authController.refreshAccessToken({ body: { refreshToken: oldRefresh } }, refreshRes);
+  assert.equal(refreshRes.statusCode, 401);
+});
+
+test('deleteAccount handles already-missing Firebase user idempotently and cleans up local records', async () => {
+  const userController = require('../controllers/userController');
+  const userId = `del_idemp_${Date.now()}`;
+  const firebaseUid = `fb_idemp_${Date.now()}`;
+
+  dbStore.saveUser({
+    id: userId,
+    firebaseUid,
+    name: 'Already Missing FB',
+    email: `idemp_${Date.now()}@oralytics.test`,
+    isEmailVerified: true,
+  });
+
+  await withMockDeleteAccountDeps(
+    {
+      dbOnline: false,
+      deleteUserByUidMock: async (uid) => ({ deleted: true, uid, alreadyMissing: true }),
+    },
+    async ({ calls }) => {
+      const res = createMockRes();
+      await userController.deleteAccount({ user: { id: userId } }, res);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.success, true);
+      assert.deepEqual(calls, [`firebase:${firebaseUid}`]);
+      assert.equal(dbStore.getUserById(userId), undefined);
+    }
+  );
+});
+
+test('deleteAccount preserves MongoDB and dbStore data when Firebase deletion fails (502 or missing credentials 503)', async () => {
+  const userController = require('../controllers/userController');
+  const userId = `del_preserve_${Date.now()}`;
+  const firebaseUid = `fb_preserve_${Date.now()}`;
+
+  dbStore.saveUser({
+    id: userId,
+    firebaseUid,
+    name: 'Preserved On Error',
+    email: `preserve_${Date.now()}@oralytics.test`,
+    isEmailVerified: true,
+  });
+  dbStore.saveHabit({ userId, type: 'water', data: { liters: 1.0 } });
+
+  try {
+    // 1. Firebase 502 error preserves MongoDB & dbStore
+    await withMockDeleteAccountDeps(
+      {
+        dbOnline: true,
+        mongoUser: { _id: userId, firebaseUid, email: 'preserve@oralytics.test' },
+        deleteUserByUidMock: async () => ({
+          deleted: false,
+          statusCode: 502,
+          reason: 'auth/internal-error',
+          message: 'Failed to delete Firebase authentication account. Local data was preserved.',
+        }),
+      },
+      async ({ calls }) => {
+        const res = createMockRes();
+        await userController.deleteAccount({ user: { id: userId, firebaseUid } }, res);
+        assert.equal(res.statusCode, 502);
+        assert.equal(res.body.success, false);
+        assert.deepEqual(calls, [`firebase:${firebaseUid}`]);
+        assert.ok(dbStore.getUserById(userId));
+        assert.equal(dbStore.getHabitsByUserId(userId).length, 1);
+      }
+    );
+
+    // 2. Missing service-account credentials (real firebaseAuthService returning 503) preserves data
+    const prevSa = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+    const prevGac = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    await firebaseAuthService._resetFirebaseStateForTesting();
+    try {
+      await withMockDeleteAccountDeps(
+        {
+          dbOnline: true,
+          mongoUser: { _id: userId, firebaseUid, email: 'preserve@oralytics.test' },
+        },
+        async ({ calls }) => {
+          const res = createMockRes();
+          await userController.deleteAccount({ user: { id: userId, firebaseUid } }, res);
+          assert.equal(res.statusCode, 503);
+          assert.equal(res.body.success, false);
+          assert.equal(calls.some((c) => c.startsWith('mongo:')), false);
+          assert.ok(dbStore.getUserById(userId));
+        }
+      );
+    } finally {
+      await firebaseAuthService._resetFirebaseStateForTesting();
+      if (prevSa !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_KEY = prevSa;
+      if (prevGac !== undefined) process.env.GOOGLE_APPLICATION_CREDENTIALS = prevGac;
+    }
+  } finally {
+    dbStore.deleteUser(userId);
+  }
+});
+
+test('deleteAccount supports legacy users without firebaseUid, returns 404 for missing users, and returns 500 on MongoDB cleanup failure', async () => {
+  const userController = require('../controllers/userController');
+
+  // 1. Nonexistent user -> 404
+  await withMockDeleteAccountDeps({ dbOnline: false }, async () => {
+    const res404 = createMockRes();
+    await userController.deleteAccount({ user: { id: 'nonexistent_delete_user' } }, res404);
+    assert.equal(res404.statusCode, 404);
+    assert.equal(res404.body.success, false);
+  });
+
+  // 2. Legacy account without firebaseUid -> deletes Oralytics records cleanly without Firebase deletion
+  const legacyId = `del_legacy_${Date.now()}`;
+  dbStore.saveUser({
+    id: legacyId,
+    name: 'Legacy User',
+    email: `legacy_del_${Date.now()}@oralytics.test`,
+    isEmailVerified: true,
+  });
+
+  await withMockDeleteAccountDeps(
+    {
+      dbOnline: false,
+      deleteUserByUidMock: async () => {
+        throw new Error('deleteUserByUid should NOT be called for legacy account without firebaseUid');
+      },
+    },
+    async ({ calls }) => {
+      const resLegacy = createMockRes();
+      await userController.deleteAccount({ user: { id: legacyId } }, resLegacy);
+      assert.equal(resLegacy.statusCode, 200);
+      assert.equal(resLegacy.body.success, true);
+      assert.equal(calls.length, 0);
+      assert.equal(dbStore.getUserById(legacyId), undefined);
+    }
+  );
+
+  // 3. MongoDB child cleanup failure returns 500 rather than false 200 success
+  const partialFailId = `del_mongo_fail_${Date.now()}`;
+  const partialFailFbUid = `fb_mongo_fail_${Date.now()}`;
+  dbStore.saveUser({
+    id: partialFailId,
+    firebaseUid: partialFailFbUid,
+    name: 'Mongo Cleanup Fail',
+    email: `mongofail_${Date.now()}@oralytics.test`,
+    isEmailVerified: true,
+  });
+
+  try {
+    await withMockDeleteAccountDeps(
+      {
+        dbOnline: true,
+        mongoUser: { _id: partialFailId, firebaseUid: partialFailFbUid },
+        onDeleteFailModel: 'SmokingHabit',
+        deleteUserByUidMock: async (uid) => ({ deleted: true, uid, alreadyMissing: false }),
+      },
+      async () => {
+        const res500 = createMockRes();
+        await userController.deleteAccount(
+          { user: { id: partialFailId, firebaseUid: partialFailFbUid } },
+          res500
+        );
+        assert.equal(res500.statusCode, 500);
+        assert.equal(res500.body.success, false);
+        assert.match(res500.body.message, /database/i);
+      }
+    );
+  } finally {
+    dbStore.deleteUser(partialFailId);
+  }
+});
+
+async function withMockUpdateProfileDeps({
+  dbOnline = false,
+  mongoUser = null,
+  onUpdateError = null,
+}, fn) {
+  const dbConfig = require('../config/db');
+  const User = require('../models/User');
+
+  const orig = {
+    isDbConnected: dbConfig.isDbConnected,
+    findById: User.findById,
+    findByIdAndUpdate: User.findByIdAndUpdate,
+    requireMongodb: process.env.REQUIRE_MONGODB,
+  };
+
+  let updatePayloadReceived = null;
+  dbConfig.isDbConnected = () => dbOnline;
+  User.findById = (id) => ({
+    select: async () => (mongoUser && String(mongoUser._id) === String(id) ? mongoUser : null),
+  });
+  User.findByIdAndUpdate = (_id, update) => ({
+    select: async () => {
+      updatePayloadReceived = update;
+      if (onUpdateError) throw onUpdateError;
+      return {
+        ...mongoUser,
+        ...(update && update.$set ? update.$set : {}),
+      };
+    },
+  });
+
+  try {
+    await fn({ getUpdatePayload: () => updatePayloadReceived });
+  } finally {
+    dbConfig.isDbConnected = orig.isDbConnected;
+    User.findById = orig.findById;
+    User.findByIdAndUpdate = orig.findByIdAndUpdate;
+    if (orig.requireMongodb === undefined) delete process.env.REQUIRE_MONGODB;
+    else process.env.REQUIRE_MONGODB = orig.requireMongodb;
+  }
+}
+
+test('updateProfile rejects changed email with 400 and preserves verified email & isEmailVerified', async () => {
+  const userController = require('../controllers/userController');
+  const userId = `upd_email_rej_${Date.now()}`;
+  const verifiedEmail = `verified_${Date.now()}@oralytics.test`;
+
+  dbStore.saveUser({
+    id: userId,
+    name: 'Original Name',
+    email: verifiedEmail,
+    isEmailVerified: true,
+    phone: '+15550101111',
+  });
+
+  try {
+    await withMockUpdateProfileDeps(
+      {
+        dbOnline: true,
+        mongoUser: {
+          _id: userId,
+          name: 'Original Name',
+          email: verifiedEmail,
+          isEmailVerified: true,
+          phone: '+15550101111',
+        },
+      },
+      async ({ getUpdatePayload }) => {
+        const res = createMockRes();
+        await userController.updateProfile(
+          {
+            user: { id: userId },
+            body: {
+              name: 'Changed Name',
+              email: 'attacker@evil.test',
+            },
+          },
+          res
+        );
+        assert.equal(res.statusCode, 400);
+        assert.equal(res.body.success, false);
+        assert.match(res.body.message, /Firebase Authentication/i);
+        assert.equal(getUpdatePayload(), null);
+        assert.equal(dbStore.getUserById(userId).email, verifiedEmail);
+        assert.equal(dbStore.getUserById(userId).name, 'Original Name');
+      }
+    );
+  } finally {
+    dbStore.deleteUser(userId);
+  }
+});
+
+test('updateProfile accepts omitted or unchanged email, preserves email & isEmailVerified, and updates allowed fields', async () => {
+  const userController = require('../controllers/userController');
+  const userId = `upd_email_ok_${Date.now()}`;
+  const verifiedEmail = `keep_${Date.now()}@oralytics.test`;
+
+  dbStore.saveUser({
+    id: userId,
+    name: 'Before Name',
+    email: verifiedEmail,
+    isEmailVerified: true,
+    phone: '+15550102222',
+    age: '28',
+    gender: 'Female',
+  });
+
+  try {
+    await withMockUpdateProfileDeps(
+      {
+        dbOnline: true,
+        mongoUser: {
+          _id: userId,
+          name: 'Before Name',
+          email: verifiedEmail,
+          isEmailVerified: true,
+          phone: '+15550102222',
+          age: '28',
+          gender: 'Female',
+        },
+      },
+      async ({ getUpdatePayload }) => {
+        // 1. Omitted email
+        const resOmitted = createMockRes();
+        await userController.updateProfile(
+          {
+            user: { id: userId },
+            body: {
+              name: 'After Name',
+              dentalProfile: { teethStatuses: { 11: 'pain' } },
+              privacySettings: { shareDataWithDentist: false, anonymousAnalytics: true, publicRecoveryStories: false },
+            },
+          },
+          resOmitted
+        );
+        assert.equal(resOmitted.statusCode, 200);
+        assert.equal(resOmitted.body.data.name, 'After Name');
+        assert.equal(resOmitted.body.data.email, verifiedEmail);
+        assert.equal(resOmitted.body.data.isEmailVerified, true);
+        assert.equal(resOmitted.body.data.dentalProfile.teethStatuses['11'], 'pain');
+        assert.equal(getUpdatePayload().$set.email, undefined);
+        assert.equal(getUpdatePayload().$set.isEmailVerified, undefined);
+
+        // 2. Case-insensitively unchanged email
+        const resUnchanged = createMockRes();
+        await userController.updateProfile(
+          {
+            user: { id: userId },
+            body: {
+              email: verifiedEmail.toUpperCase(),
+              age: '30',
+            },
+          },
+          resUnchanged
+        );
+        assert.equal(resUnchanged.statusCode, 200);
+        assert.equal(resUnchanged.body.data.email, verifiedEmail);
+        assert.equal(resUnchanged.body.data.isEmailVerified, true);
+        assert.equal(resUnchanged.body.data.age, '30');
+        assert.equal(getUpdatePayload().$set.email, undefined);
+      }
+    );
+  } finally {
+    dbStore.deleteUser(userId);
+  }
+});
+
+test('updateProfile returns 409/400/503 on MongoDB duplicate-key, validation, and REQUIRE_MONGODB=true disconnect without corrupting dbStore', async () => {
+  const userController = require('../controllers/userController');
+  const userId = `upd_mongo_err_${Date.now()}`;
+  const verifiedEmail = `mongoerr_${Date.now()}@oralytics.test`;
+
+  dbStore.saveUser({
+    id: userId,
+    name: 'Stable Name',
+    email: verifiedEmail,
+    isEmailVerified: true,
+  });
+
+  try {
+    // 1. Duplicate key (11000) -> 409, dbStore untouched
+    const dupErr = new Error('E11000 duplicate key');
+    dupErr.code = 11000;
+    await withMockUpdateProfileDeps(
+      {
+        dbOnline: true,
+        mongoUser: { _id: userId, name: 'Stable Name', email: verifiedEmail, isEmailVerified: true },
+        onUpdateError: dupErr,
+      },
+      async () => {
+        const res409 = createMockRes();
+        await userController.updateProfile({ user: { id: userId }, body: { name: 'Should Not Save', phone: '+15559999999' } }, res409);
+        assert.equal(res409.statusCode, 409);
+        assert.equal(res409.body.success, false);
+        assert.equal(dbStore.getUserById(userId).name, 'Stable Name');
+      }
+    );
+
+    // 2. Mongoose ValidationError -> 400, dbStore untouched
+    const valErr = new Error('Validation failed');
+    valErr.name = 'ValidationError';
+    await withMockUpdateProfileDeps(
+      {
+        dbOnline: true,
+        mongoUser: { _id: userId, name: 'Stable Name', email: verifiedEmail, isEmailVerified: true },
+        onUpdateError: valErr,
+      },
+      async () => {
+        const res400 = createMockRes();
+        await userController.updateProfile({ user: { id: userId }, body: { name: 'Bad Validation' } }, res400);
+        assert.equal(res400.statusCode, 400);
+        assert.equal(res400.body.success, false);
+        assert.equal(dbStore.getUserById(userId).name, 'Stable Name');
+      }
+    );
+
+    // 3. REQUIRE_MONGODB=true while disconnected -> 503, dbStore untouched
+    await withMockUpdateProfileDeps({ dbOnline: false }, async () => {
+      process.env.REQUIRE_MONGODB = 'true';
+      const res503 = createMockRes();
+      await userController.updateProfile({ user: { id: userId }, body: { name: 'Offline Fail' } }, res503);
+      assert.equal(res503.statusCode, 503);
+      assert.equal(res503.body.success, false);
+      assert.equal(dbStore.getUserById(userId).name, 'Stable Name');
+    });
+  } finally {
+    dbStore.deleteUser(userId);
+  }
+});

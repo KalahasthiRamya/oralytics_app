@@ -445,6 +445,9 @@ class UserProvider with ChangeNotifier {
     await setLoggedIn(false);
   }
 
+  String? _lastProfileUpdateError;
+  String? get lastProfileUpdateError => _lastProfileUpdateError;
+
   Future<bool> updateProfile([
     String? name,
     String? email,
@@ -452,35 +455,58 @@ class UserProvider with ChangeNotifier {
     String? age,
     String? gender,
   ]) async {
-    if (name != null && name.trim().isNotEmpty) _name = name.trim();
-    if (email != null && email.trim().isNotEmpty) _email = email.trim();
-    if (phone != null && phone.trim().isNotEmpty) _phone = phone.trim();
-    if (age != null && age.trim().isNotEmpty) _age = age.trim();
-    if (gender != null && gender.trim().isNotEmpty) _gender = gender.trim();
-    
-    _saveLocalProfile();
-    _syncToFirebase();
-    notifyListeners();
-    
+    _lastProfileUpdateError = null;
+
+    if (email != null &&
+        email.trim().isNotEmpty &&
+        email.trim().toLowerCase() != _email.trim().toLowerCase()) {
+      _lastProfileUpdateError =
+          'Email address cannot be updated directly. Email changes must be completed through verified Firebase Authentication.';
+      notifyListeners();
+      return false;
+    }
+
+    final nextName = (name != null && name.trim().isNotEmpty) ? name.trim() : _name;
+    final nextPhone = (phone != null && phone.trim().isNotEmpty) ? phone.trim() : _phone;
+    final nextAge = (age != null && age.trim().isNotEmpty) ? age.trim() : _age;
+    final nextGender = (gender != null && gender.trim().isNotEmpty) ? gender.trim() : _gender;
+
     final res = await ApiService.updateProfile({
-      'name': _name,
-      'email': _email,
-      'phone': _phone,
-      'age': _age,
-      'gender': _gender,
+      'name': nextName,
+      'phone': nextPhone,
+      'age': nextAge,
+      'gender': nextGender,
     });
 
-    if (res['success'] == true && res['data'] != null) {
+    if (res['success'] == true) {
       final serverData = res['data'];
-      if (serverData['name'] != null) _name = serverData['name'];
-      if (serverData['email'] != null) _email = serverData['email'];
-      if (serverData['phone'] != null) _phone = serverData['phone'];
-      if (serverData['age'] != null) _age = serverData['age'];
-      if (serverData['gender'] != null) _gender = serverData['gender'];
+      if (serverData is Map) {
+        if (serverData['name'] != null && serverData['name'].toString().trim().isNotEmpty) {
+          _name = serverData['name'].toString();
+        } else {
+          _name = nextName;
+        }
+        if (serverData['email'] != null && serverData['email'].toString().trim().isNotEmpty) {
+          _email = serverData['email'].toString();
+        }
+        if (serverData['phone'] != null) _phone = serverData['phone'].toString();
+        if (serverData['age'] != null) _age = serverData['age'].toString();
+        if (serverData['gender'] != null) _gender = serverData['gender'].toString();
+      } else {
+        _name = nextName;
+        _phone = nextPhone;
+        _age = nextAge;
+        _gender = nextGender;
+      }
       _saveLocalProfile();
+      _syncToFirebase();
       notifyListeners();
       return true;
     }
-    return res['success'] == true;
+
+    _lastProfileUpdateError =
+        (res['message'] ?? 'Unable to save your changes. Please try again.').toString();
+    notifyListeners();
+    return false;
   }
 }

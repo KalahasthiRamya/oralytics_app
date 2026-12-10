@@ -188,6 +188,66 @@ async function verifyIdToken(idToken, expectedPhone = null) {
   }
 }
 
+async function deleteUserByUid(firebaseUid) {
+  const uid = typeof firebaseUid === 'string' ? firebaseUid.trim() : '';
+  if (!uid) {
+    return {
+      deleted: false,
+      statusCode: 400,
+      reason: 'MISSING_UID',
+      message: 'Valid Firebase UID is required.',
+    };
+  }
+
+  let appState;
+  try {
+    appState = getOrInitializeFirebaseApp();
+  } catch (configErr) {
+    console.error(configErr.message);
+    return {
+      deleted: false,
+      statusCode: 503,
+      reason: 'FIREBASE_CONFIG_ERROR',
+      message: 'Firebase service account configuration is invalid.',
+    };
+  }
+
+  if (appState.hasServiceAccount !== true) {
+    return {
+      deleted: false,
+      statusCode: 503,
+      reason: 'SERVICE_ACCOUNT_REQUIRED',
+      message:
+        'Firebase Admin service-account credentials are required to delete authentication accounts.',
+    };
+  }
+
+  try {
+    const auth = authClientResolver(appState.app);
+    await auth.deleteUser(uid);
+    return {
+      deleted: true,
+      uid,
+      alreadyMissing: false,
+    };
+  } catch (err) {
+    const code = err && err.code ? String(err.code) : '';
+    if (code === 'auth/user-not-found') {
+      return {
+        deleted: true,
+        uid,
+        alreadyMissing: true,
+      };
+    }
+    return {
+      deleted: false,
+      statusCode: 502,
+      reason: code || 'FIREBASE_DELETE_FAILED',
+      message: 'Failed to delete Firebase authentication account. Local data was preserved.',
+    };
+  }
+}
+
 async function _resetFirebaseStateForTesting() {
   initializedWithCredential = false;
   authClientResolver = (app) => getAuth(app);
@@ -201,6 +261,7 @@ function _setAuthClientResolverForTesting(resolver) {
 
 module.exports = {
   verifyIdToken,
+  deleteUserByUid,
   getOrInitializeFirebaseApp,
   parseServiceAccount,
   _resetFirebaseStateForTesting,

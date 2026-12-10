@@ -1074,3 +1074,84 @@ test('F. HTTP middleware enforces X-Database-Name, staging 503 write block, and 
     }
   }
 });
+
+test('firebaseAuthService.deleteUserByUid enforces credentials, supports idempotent auth/user-not-found, and handles failures cleanly', async () => {
+  // 1. Missing service-account credentials -> 503 SERVICE_ACCOUNT_REQUIRED without invoking deleteUser
+  await withFirebaseConfigEnv(
+    {
+      FIREBASE_PROJECT_ID: 'oralytics-977ea',
+      FIREBASE_SERVICE_ACCOUNT_KEY: undefined,
+      GOOGLE_APPLICATION_CREDENTIALS: undefined,
+    },
+    async () => {
+      let called = false;
+      firebaseAuthService._setAuthClientResolverForTesting(() => ({
+        deleteUser: async () => {
+          called = true;
+        },
+      }));
+      const res = await firebaseAuthService.deleteUserByUid('uid_missing_creds');
+      assert.equal(res.deleted, false);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.reason, 'SERVICE_ACCOUNT_REQUIRED');
+      assert.equal(called, false);
+    }
+  );
+
+  // 2. Valid service-account credentials -> deletes UID, treats auth/user-not-found idempotently, and handles errors as 502
+  const { privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const saJson = JSON.stringify({
+    type: 'service_account',
+    project_id: 'oralytics-977ea',
+    private_key_id: 'delete-test-key',
+    private_key: privateKey,
+    client_email: 'firebase-adminsdk@oralytics-977ea.iam.gserviceaccount.com',
+  });
+
+  await withFirebaseConfigEnv(
+    {
+      FIREBASE_PROJECT_ID: 'oralytics-977ea',
+      FIREBASE_SERVICE_ACCOUNT_KEY: saJson,
+      GOOGLE_APPLICATION_CREDENTIALS: undefined,
+    },
+    async () => {
+      const deletedUids = [];
+      firebaseAuthService._setAuthClientResolverForTesting(() => ({
+        deleteUser: async (uid) => {
+          deletedUids.push(uid);
+        },
+      }));
+      const okRes = await firebaseAuthService.deleteUserByUid('uid_valid_delete');
+      assert.equal(okRes.deleted, true);
+      assert.equal(okRes.alreadyMissing, false);
+      assert.deepEqual(deletedUids, ['uid_valid_delete']);
+
+      firebaseAuthService._setAuthClientResolverForTesting(() => ({
+        deleteUser: async () => {
+          const err = new Error('User not found');
+          err.code = 'auth/user-not-found';
+          throw err;
+        },
+      }));
+      const missingRes = await firebaseAuthService.deleteUserByUid('uid_already_deleted');
+      assert.equal(missingRes.deleted, true);
+      assert.equal(missingRes.alreadyMissing, true);
+
+      firebaseAuthService._setAuthClientResolverForTesting(() => ({
+        deleteUser: async () => {
+          const err = new Error('Internal error');
+          err.code = 'auth/internal-error';
+          throw err;
+        },
+      }));
+      const failRes = await firebaseAuthService.deleteUserByUid('uid_delete_error');
+      assert.equal(failRes.deleted, false);
+      assert.equal(failRes.statusCode, 502);
+      assert.equal(failRes.reason, 'auth/internal-error');
+    }
+  );
+});
