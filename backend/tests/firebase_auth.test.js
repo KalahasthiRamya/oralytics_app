@@ -706,3 +706,371 @@ test('getDbStatus and authController storage metadata report isStaging=true and 
     }
   }
 });
+
+test('A. Local staging loads backend/.env.staging cleanly and ignores default .env', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { loadRuntimeEnvironment } = require('../server');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oralytics-staging-file-'));
+  try {
+    const stagingPath = path.join(tmpDir, '.env.staging');
+    const defaultPath = path.join(tmpDir, '.env');
+    fs.writeFileSync(
+      stagingPath,
+      [
+        'APP_ENV=staging',
+        'NODE_ENV=staging',
+        'DB_NAME=oralytics_staging',
+        'MONGODB_URI=mongodb://127.0.0.1:27017/oralytics_staging',
+        'REQUIRE_MONGODB=true',
+        'JWT_SECRET=staging_jwt_secret_at_least_32_characters_long',
+        'FIREBASE_PROJECT_ID=oralytics-977ea',
+      ].join('\n')
+    );
+    fs.writeFileSync(
+      defaultPath,
+      ['DB_NAME=oralytics', 'PRODUCTION_ONLY_FLAG=should_not_load'].join('\n')
+    );
+
+    const env = { APP_ENV: 'staging' };
+    const result = loadRuntimeEnvironment({
+      env,
+      stagingFilePath: stagingPath,
+      defaultEnvFilePath: defaultPath,
+    });
+
+    assert.equal(result.mode, 'staging-file');
+    assert.equal(result.hasStagingFile, true);
+    assert.equal(result.dbName, 'oralytics_staging');
+    assert.equal(env.DB_NAME, 'oralytics_staging');
+    assert.equal(env.PRODUCTION_ONLY_FLAG, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('B. Render-style cloud staging succeeds without .env.staging when required platform env vars exist', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { loadRuntimeEnvironment } = require('../server');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oralytics-staging-cloud-'));
+  try {
+    const missingStagingPath = path.join(tmpDir, '.env.staging');
+    const defaultPath = path.join(tmpDir, '.env');
+    fs.writeFileSync(
+      defaultPath,
+      ['DB_NAME=oralytics', 'PRODUCTION_ONLY_FLAG=never_fallback'].join('\n')
+    );
+
+    const env = {
+      APP_ENV: 'staging',
+      NODE_ENV: 'staging',
+      DB_NAME: 'oralytics_staging',
+      MONGODB_URI: 'mongodb://staging-host.example.mongodb.net/oralytics_staging',
+      REQUIRE_MONGODB: 'true',
+      JWT_SECRET: 'cloud_staging_jwt_secret_at_least_32_characters',
+      FIREBASE_PROJECT_ID: 'oralytics-977ea',
+    };
+
+    const result = loadRuntimeEnvironment({
+      env,
+      stagingFilePath: missingStagingPath,
+      defaultEnvFilePath: defaultPath,
+    });
+
+    assert.equal(result.mode, 'staging-cloud-env');
+    assert.equal(result.hasStagingFile, false);
+    assert.equal(result.dbName, 'oralytics_staging');
+    assert.equal(result.requireMongodb, true);
+    assert.equal(result.firebaseProjectId, 'oralytics-977ea');
+    assert.equal(env.PRODUCTION_ONLY_FLAG, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('C. Staging rejects missing required platform env vars and never falls back to .env', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const { loadRuntimeEnvironment } = require('../server');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oralytics-staging-missing-'));
+  try {
+    const missingStagingPath = path.join(tmpDir, '.env.staging');
+    const defaultPath = path.join(tmpDir, '.env');
+    fs.writeFileSync(
+      defaultPath,
+      [
+        'DB_NAME=oralytics',
+        'MONGODB_URI=mongodb://prod.example.mongodb.net/oralytics',
+        'JWT_SECRET=prod_secret_should_never_be_loaded',
+      ].join('\n')
+    );
+
+    const baseEnv = {
+      APP_ENV: 'staging',
+      NODE_ENV: 'staging',
+      DB_NAME: 'oralytics_staging',
+      MONGODB_URI: 'mongodb://staging-host.example.mongodb.net/oralytics_staging',
+      REQUIRE_MONGODB: 'true',
+      JWT_SECRET: 'cloud_staging_jwt_secret_at_least_32_characters',
+      FIREBASE_PROJECT_ID: 'oralytics-977ea',
+    };
+
+    for (const keyToDrop of ['MONGODB_URI', 'REQUIRE_MONGODB', 'JWT_SECRET', 'DB_NAME']) {
+      const incompleteEnv = { ...baseEnv };
+      delete incompleteEnv[keyToDrop];
+      assert.throws(
+        () =>
+          loadRuntimeEnvironment({
+            env: incompleteEnv,
+            stagingFilePath: missingStagingPath,
+            defaultEnvFilePath: defaultPath,
+          }),
+        /(CRITICAL|FATAL CONFIGURATION)/i,
+        `Expected failure when ${keyToDrop} is missing`
+      );
+      assert.equal(incompleteEnv.MONGODB_URI === 'mongodb://prod.example.mongodb.net/oralytics', false);
+    }
+
+    // Confirm real backend/server.js startup fails cleanly with exit code 1 when staging env is incomplete
+    const proc = spawnSync(process.execPath, [path.resolve(__dirname, '../server.js')], {
+      env: {
+        ...process.env,
+        APP_ENV: 'staging',
+        NODE_ENV: 'staging',
+        DB_NAME: 'oralytics_staging',
+        REQUIRE_MONGODB: 'true',
+        JWT_SECRET: 'cloud_staging_jwt_secret_at_least_32_characters',
+        MONGODB_URI: '',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(proc.status, 1);
+    assert.match(proc.stderr, /MONGODB_URI/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('D. Staging rejects production DB name oralytics in file, cloud env, and db.js connectDB', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const dbConfig = require('../config/db');
+  const { loadRuntimeEnvironment } = require('../server');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oralytics-staging-prod-db-'));
+  try {
+    const missingStagingPath = path.join(tmpDir, '.env.staging');
+    const defaultPath = path.join(tmpDir, '.env');
+
+    assert.throws(
+      () =>
+        loadRuntimeEnvironment({
+          env: {
+            APP_ENV: 'staging',
+            NODE_ENV: 'staging',
+            DB_NAME: 'oralytics',
+            MONGODB_URI: 'mongodb://staging-host.example.mongodb.net/oralytics',
+            REQUIRE_MONGODB: 'true',
+            JWT_SECRET: 'cloud_staging_jwt_secret_at_least_32_characters',
+          },
+          stagingFilePath: missingStagingPath,
+          defaultEnvFilePath: defaultPath,
+        }),
+      /CRITICAL SECURITY GUARD.*oralytics/i
+    );
+
+    const prevEnv = {
+      APP_ENV: process.env.APP_ENV,
+      NODE_ENV: process.env.NODE_ENV,
+      DB_NAME: process.env.DB_NAME,
+      MONGODB_URI: process.env.MONGODB_URI,
+    };
+    try {
+      process.env.APP_ENV = 'staging';
+      process.env.NODE_ENV = 'staging';
+      process.env.DB_NAME = 'oralytics';
+      process.env.MONGODB_URI = 'mongodb://staging-host.example.mongodb.net/oralytics';
+      await assert.rejects(() => dbConfig(), /CRITICAL SECURITY GUARD.*oralytics_staging/i);
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('E. Staging validates Firebase service-account file paths and certificates, skips .env in test mode, and preserves empty SA handling', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { loadRuntimeEnvironment } = require('../server');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oralytics-staging-fb-sa-'));
+  try {
+    const missingStagingPath = path.join(tmpDir, '.env.staging');
+    const defaultPath = path.join(tmpDir, '.env');
+    fs.writeFileSync(defaultPath, 'SHOULD_NOT_LOAD_IN_TEST=1\n');
+
+    // 1. NODE_ENV=test never loads default .env
+    const testEnv = { NODE_ENV: 'test' };
+    const testModeRes = loadRuntimeEnvironment({
+      env: testEnv,
+      stagingFilePath: missingStagingPath,
+      defaultEnvFilePath: defaultPath,
+    });
+    assert.equal(testModeRes.mode, 'test');
+    assert.equal(testEnv.SHOULD_NOT_LOAD_IN_TEST, undefined);
+
+    const baseStagingEnv = {
+      APP_ENV: 'staging',
+      NODE_ENV: 'staging',
+      DB_NAME: 'oralytics_staging',
+      MONGODB_URI: 'mongodb://staging-host.example.mongodb.net/oralytics_staging',
+      REQUIRE_MONGODB: 'true',
+      JWT_SECRET: 'cloud_staging_jwt_secret_at_least_32_characters',
+      FIREBASE_PROJECT_ID: 'oralytics-977ea',
+    };
+
+    // 2. Explicit empty service-account preserves unset behavior safely
+    const emptySaRes = loadRuntimeEnvironment({
+      env: { ...baseStagingEnv, FIREBASE_SERVICE_ACCOUNT_KEY: '   ' },
+      stagingFilePath: missingStagingPath,
+      defaultEnvFilePath: defaultPath,
+    });
+    assert.equal(emptySaRes.mode, 'staging-cloud-env');
+
+    // 3. Bad file path fails staging startup explicitly
+    assert.throws(
+      () =>
+        loadRuntimeEnvironment({
+          env: {
+            ...baseStagingEnv,
+            FIREBASE_SERVICE_ACCOUNT_KEY: path.join(tmpDir, 'does-not-exist-sa.json'),
+          },
+          stagingFilePath: missingStagingPath,
+          defaultEnvFilePath: defaultPath,
+        }),
+      /unable to load service account configuration/i
+    );
+
+    // 4. Malformed private key certificate fails staging startup via Firebase cert()
+    assert.throws(
+      () =>
+        loadRuntimeEnvironment({
+          env: {
+            ...baseStagingEnv,
+            FIREBASE_SERVICE_ACCOUNT_KEY: JSON.stringify({
+              project_id: 'oralytics-977ea',
+              client_email: 'firebase-adminsdk@oralytics-977ea.iam.gserviceaccount.com',
+              private_key: 'not-a-valid-pem-key',
+            }),
+          },
+          stagingFilePath: missingStagingPath,
+          defaultEnvFilePath: defaultPath,
+        }),
+      /certificate/i
+    );
+
+    // 5. Valid file-path service-account JSON succeeds at staging startup
+    const { privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    const saFilePath = path.join(tmpDir, 'valid-sa.json');
+    fs.writeFileSync(
+      saFilePath,
+      JSON.stringify({
+        type: 'service_account',
+        project_id: 'oralytics-977ea',
+        private_key_id: 'key-1',
+        private_key: privateKey,
+        client_email: 'firebase-adminsdk@oralytics-977ea.iam.gserviceaccount.com',
+      })
+    );
+
+    const fileSaRes = loadRuntimeEnvironment({
+      env: { ...baseStagingEnv, FIREBASE_SERVICE_ACCOUNT_KEY: saFilePath },
+      stagingFilePath: missingStagingPath,
+      defaultEnvFilePath: defaultPath,
+    });
+    assert.equal(fileSaRes.mode, 'staging-cloud-env');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('F. HTTP middleware enforces X-Database-Name, staging 503 write block, and consistent /api/health reporting', async () => {
+  const { app } = require('../server');
+  const prevEnv = {
+    APP_ENV: process.env.APP_ENV,
+    NODE_ENV: process.env.NODE_ENV,
+    DB_NAME: process.env.DB_NAME,
+    REQUIRE_MONGODB: process.env.REQUIRE_MONGODB,
+    ALLOW_MOCK_OTP: process.env.ALLOW_MOCK_OTP,
+  };
+
+  let httpServer = null;
+  try {
+    process.env.APP_ENV = 'staging';
+    process.env.NODE_ENV = 'development';
+    process.env.DB_NAME = 'oralytics_staging';
+    process.env.REQUIRE_MONGODB = 'true';
+    process.env.ALLOW_MOCK_OTP = 'true';
+
+    httpServer = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const { port } = httpServer.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // 1. /api/health returns consistent APP_ENV || NODE_ENV environment and safe flags
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 503); // MongoDB disconnected in offline test
+    assert.equal(healthRes.headers.get('x-database-name'), 'oralytics_staging');
+    assert.equal(healthRes.headers.get('x-oralytics-environment'), 'staging');
+
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.environment, 'staging');
+    assert.equal(healthJson.database.environment, 'staging');
+    assert.equal(healthJson.database.name, 'oralytics_staging');
+    assert.equal(healthJson.database.isStaging, true);
+    assert.equal(healthJson.database.isProductionCluster, false);
+    assert.equal(healthJson.auth.mockOtpAllowed, false);
+
+    // 2. Write request is blocked with HTTP 503 under REQUIRE_MONGODB=true in staging
+    const writeRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: 'dummy' }),
+    });
+    assert.equal(writeRes.status, 503);
+    assert.equal(writeRes.headers.get('x-database-name'), 'oralytics_staging');
+    assert.equal(writeRes.headers.get('x-oralytics-environment'), 'staging');
+
+    const writeJson = await writeRes.json();
+    assert.equal(writeJson.success, false);
+    assert.equal(writeJson.error, 'Staging Database Unavailable');
+    assert.equal(writeJson.storageEngine, 'DISCONNECTED');
+  } finally {
+    if (httpServer) {
+      await new Promise((resolve) => httpServer.close(resolve));
+    }
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});

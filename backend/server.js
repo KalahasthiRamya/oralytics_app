@@ -1,4 +1,155 @@
-require('dotenv').config();
+const path = require('path');
+const fs = require('fs');
+const dotenv = require('dotenv');
+const { cert } = require('firebase-admin/app');
+const { parseServiceAccount } = require('./services/firebaseAuthService');
+
+function applyEnvFileIfPresent(filePath, env) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return false;
+  }
+  const parsed = dotenv.parse(fs.readFileSync(filePath));
+  for (const [key, value] of Object.entries(parsed)) {
+    if (env[key] === undefined) {
+      env[key] = value;
+    }
+  }
+  return true;
+}
+
+/**
+ * Resolve and validate runtime environment configuration.
+ * In staging:
+ * - Loads backend/.env.staging when present, otherwise permits cloud startup
+ *   only if required staging variables are supplied via process.env.
+ * - Never falls back to production/default backend/.env.
+ * - Enforces oralytics_staging isolation and required secrets.
+ */
+function loadRuntimeEnvironment(options = {}) {
+  const env = options.env || process.env;
+  const stagingPath = options.stagingFilePath || path.resolve(__dirname, '.env.staging');
+  const defaultEnvPath = options.defaultEnvFilePath || path.resolve(__dirname, '.env');
+
+  const rawAppEnv = (env.APP_ENV || '').trim().toLowerCase();
+  const rawNodeEnv = (env.NODE_ENV || '').trim().toLowerCase();
+  const rawDotenvPath = (env.DOTENV_CONFIG_PATH || '').trim();
+
+  const isStagingRequested =
+    rawAppEnv === 'staging' ||
+    rawNodeEnv === 'staging' ||
+    rawDotenvPath === '.env.staging';
+
+  if (!isStagingRequested) {
+    if (rawNodeEnv !== 'test' && rawAppEnv !== 'test') {
+      applyEnvFileIfPresent(defaultEnvPath, env);
+    }
+    return {
+      mode: (rawNodeEnv === 'test' || rawAppEnv === 'test') ? 'test' : 'default',
+      hasStagingFile: false,
+    };
+  }
+
+  const hasStagingFile = applyEnvFileIfPresent(stagingPath, env);
+  const resolvedAppEnv = (env.APP_ENV || '').trim().toLowerCase();
+  const resolvedNodeEnv = (env.NODE_ENV || '').trim().toLowerCase();
+  const effectiveEnv = resolvedAppEnv || resolvedNodeEnv;
+
+  if (resolvedNodeEnv === 'production') {
+    throw new Error(
+      '[FATAL CONFIGURATION ERROR] Staging startup rejected conflicting NODE_ENV="production".'
+    );
+  }
+
+  if (effectiveEnv !== 'staging') {
+    throw new Error(
+      '[FATAL CONFIGURATION ERROR] Staging startup requires APP_ENV="staging" or NODE_ENV="staging".'
+    );
+  }
+
+  const dbName = (env.DB_NAME || '').trim();
+  if (dbName === 'oralytics') {
+    throw new Error(
+      '[CRITICAL SECURITY GUARD] Staging startup rejected production database "oralytics".'
+    );
+  }
+  if (dbName !== 'oralytics_staging') {
+    throw new Error(
+      `[CRITICAL SECURITY GUARD] Staging startup requires DB_NAME="oralytics_staging". Found: "${dbName}".`
+    );
+  }
+
+  const mongoUri = (env.MONGODB_URI || env.MONGO_URI || '').trim();
+  if (!mongoUri) {
+    throw new Error(
+      hasStagingFile
+        ? '[FATAL CONFIGURATION ERROR] Staging MONGODB_URI is missing in backend/.env.staging.'
+        : '[FATAL CONFIGURATION ERROR] Staging mode requested without backend/.env.staging and MONGODB_URI is missing from process.env.'
+    );
+  }
+  if (mongoUri.includes('<') || mongoUri.includes('ENTER_STAGING_PASSWORD')) {
+    throw new Error(
+      '[CRITICAL CONFIGURATION ERROR] Staging MONGODB_URI contains unconfigured placeholder values.'
+    );
+  }
+  if (/\/oralytics(\?|$)/i.test(mongoUri)) {
+    throw new Error(
+      '[CRITICAL SECURITY GUARD] Staging MONGODB_URI cannot target production database "oralytics".'
+    );
+  }
+
+  const requireMongodb = (env.REQUIRE_MONGODB || '').trim() === 'true';
+  if (!hasStagingFile && !requireMongodb) {
+    throw new Error(
+      '[FATAL CONFIGURATION ERROR] Cloud staging startup without backend/.env.staging requires REQUIRE_MONGODB="true".'
+    );
+  }
+
+  if (!(env.JWT_SECRET || '').trim()) {
+    throw new Error(
+      '[FATAL CONFIGURATION ERROR] Staging startup requires JWT_SECRET.'
+    );
+  }
+
+  if (env.FIREBASE_PROJECT_ID !== undefined && !String(env.FIREBASE_PROJECT_ID).trim()) {
+    throw new Error(
+      '[FATAL CONFIGURATION ERROR] FIREBASE_PROJECT_ID cannot be empty when configured.'
+    );
+  }
+  const firebaseProjectId = (env.FIREBASE_PROJECT_ID || 'oralytics-977ea').trim();
+
+  const rawServiceAccount = env.FIREBASE_SERVICE_ACCOUNT_KEY;
+  if (typeof rawServiceAccount === 'string' && rawServiceAccount.trim()) {
+    let parsedSa;
+    try {
+      parsedSa = parseServiceAccount(rawServiceAccount);
+    } catch (saErr) {
+      throw new Error(`[FATAL CONFIGURATION ERROR] ${saErr.message}`);
+    }
+    try {
+      cert(parsedSa);
+    } catch (certErr) {
+      throw new Error(
+        `[FATAL CONFIGURATION ERROR] Invalid FIREBASE_SERVICE_ACCOUNT_KEY certificate: ${certErr.message}`
+      );
+    }
+  }
+
+  return {
+    mode: hasStagingFile ? 'staging-file' : 'staging-cloud-env',
+    hasStagingFile,
+    effectiveEnv,
+    dbName,
+    requireMongodb,
+    firebaseProjectId,
+  };
+}
+
+try {
+  loadRuntimeEnvironment();
+} catch (configErr) {
+  console.error(configErr.message);
+  process.exit(1);
+}
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -67,16 +218,22 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Global storage transparency and strict production guard middleware
+// Global storage transparency and strict production & staging guard middleware
 app.use((req, res, next) => {
   const connected = isDbConnected();
+  const currentEnv = process.env.APP_ENV || process.env.NODE_ENV || 'development';
+  const isStaging = currentEnv === 'staging' || (mongoose.connection && mongoose.connection.name === 'oralytics_staging');
+  const dbName = mongoose.connection && mongoose.connection.name ? mongoose.connection.name : (process.env.DB_NAME || (isStaging ? 'oralytics_staging' : 'oralytics'));
+
   res.setHeader('X-Storage-Engine', connected ? 'MongoDB-Atlas' : 'LocalFile-Fallback-Degraded');
   res.setHeader('X-Database-Connected', connected ? 'true' : 'false');
-  res.setHeader('X-Oralytics-Environment', process.env.NODE_ENV || 'development');
+  res.setHeader('X-Database-Name', dbName);
+  res.setHeader('X-Oralytics-Environment', currentEnv);
 
-  // Guard against silent data loss in strict production mode
+  // Guard against silent data loss in strict production and staging modes
+  const isStrictEnvironment = (process.env.NODE_ENV === 'production' || currentEnv === 'staging');
   if (
-    process.env.NODE_ENV === 'production' &&
+    isStrictEnvironment &&
     process.env.REQUIRE_MONGODB === 'true' &&
     !connected &&
     ['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) &&
@@ -84,8 +241,8 @@ app.use((req, res, next) => {
   ) {
     return res.status(503).json({
       success: false,
-      error: 'Production Database Unavailable',
-      message: 'MongoDB Atlas is currently unreachable. Writes are halted under REQUIRE_MONGODB=true to prevent data loss on ephemeral storage.',
+      error: `${isStaging ? 'Staging' : 'Production'} Database Unavailable`,
+      message: `MongoDB Atlas (${dbName}) is currently unreachable. Writes are halted under REQUIRE_MONGODB=true to prevent data loss on ephemeral storage.`,
       storageEngine: 'DISCONNECTED',
       timestamp: new Date().toISOString(),
     });
@@ -93,8 +250,10 @@ app.use((req, res, next) => {
   next();
 });
 
-// Connect Database
-connectDB();
+// Connect Database when executed as main server entry point
+if (require.main === module) {
+  connectDB();
+}
 
 // Rate Limiters for Sensitive Endpoints
 const authLimiter = rateLimit({
@@ -114,6 +273,14 @@ const { getDbStatus } = require('./config/db');
 const getHealthStatus = (req, res) => {
   const dbInfo = getDbStatus ? getDbStatus() : { connected: isDbConnected() };
   const dbConnected = dbInfo.connected;
+  const effectiveEnv = (
+    dbInfo.environment ||
+    process.env.APP_ENV ||
+    process.env.NODE_ENV ||
+    'development'
+  )
+    .trim()
+    .toLowerCase();
   res.status(dbConnected ? 200 : 503).json({
     status: dbConnected ? 'UP' : 'DEGRADED',
     server: 'OK',
@@ -121,6 +288,7 @@ const getHealthStatus = (req, res) => {
       status: dbConnected ? 'CONNECTED' : 'DISCONNECTED',
       clusterHost: dbInfo.host || null,
       name: mongoose.connection.name || dbInfo.dbName || 'oralytics',
+      environment: effectiveEnv,
       isStaging: Boolean(dbInfo.isStaging),
       storageEngine: dbConnected ? 'MongoDB Atlas / Mongoose ODM' : 'Local File Engine (Offline Degraded Mode)',
       isProductionCluster: Boolean(dbInfo.isProductionCluster),
@@ -141,7 +309,7 @@ const getHealthStatus = (req, res) => {
       firebaseProjectId: process.env.FIREBASE_PROJECT_ID || 'oralytics-977ea',
       mockOtpAllowed: false,
     },
-    environment: process.env.NODE_ENV || 'development',
+    environment: effectiveEnv,
     timestamp: new Date().toISOString(),
   });
 };
@@ -226,34 +394,39 @@ app.use((err, req, res, next) => {
   res.status(500).json(response);
 });
 
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Oralytics Production REST API running on http://0.0.0.0:${PORT}`);
-});
-
-// Graceful Shutdown for Cloud Container Orchestration (Render, Railway, Docker, K8s)
-const gracefulShutdown = async (signal) => {
-  console.log(`[SHUTDOWN] Received ${signal}. Initiating graceful shutdown...`);
-  server.close(async () => {
-    console.log('[SHUTDOWN] HTTP server closed to new connections.');
-    try {
-      if (mongoose.connection.readyState !== 0) {
-        await mongoose.connection.close(false);
-        console.log('[SHUTDOWN] MongoDB connection pool closed cleanly.');
-      }
-    } catch (err) {
-      console.error('[SHUTDOWN] Error closing database connection:', err.message);
-    }
-    console.log('[SHUTDOWN] Process exiting cleanly.');
-    process.exit(0);
+if (require.main === module) {
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    const currentEnv = process.env.APP_ENV || process.env.NODE_ENV || 'development';
+    console.log(`Oralytics REST API [${currentEnv.toUpperCase()}] running on http://0.0.0.0:${PORT}`);
   });
 
-  // Force shutdown after 10s timeout if connections remain open
-  setTimeout(() => {
-    console.error('[SHUTDOWN] Forced exit due to 10s timeout.');
-    process.exit(1);
-  }, 10000).unref();
-};
+  // Graceful Shutdown for Cloud Container Orchestration (Render, Railway, Docker, K8s)
+  const gracefulShutdown = async (signal) => {
+    console.log(`[SHUTDOWN] Received ${signal}. Initiating graceful shutdown...`);
+    server.close(async () => {
+      console.log('[SHUTDOWN] HTTP server closed to new connections.');
+      try {
+        if (mongoose.connection.readyState !== 0) {
+          await mongoose.connection.close(false);
+          console.log('[SHUTDOWN] MongoDB connection pool closed cleanly.');
+        }
+      } catch (err) {
+        console.error('[SHUTDOWN] Error closing database connection:', err.message);
+      }
+      console.log('[SHUTDOWN] Process exiting cleanly.');
+      process.exit(0);
+    });
 
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+    // Force shutdown after 10s timeout if connections remain open
+    setTimeout(() => {
+      console.error('[SHUTDOWN] Forced exit due to 10s timeout.');
+      process.exit(1);
+    }, 10000).unref();
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+}
+
+module.exports = { app, loadRuntimeEnvironment };
 
