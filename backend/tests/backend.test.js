@@ -1590,3 +1590,47 @@ test('notificationController.markRead supports selective ids (offline store and 
     User.findByIdAndUpdate = origFindByIdAndUpdate;
   }
 });
+
+test('User Mongoose 9 pre-validate and pre-save hooks execute without next() errors', async () => {
+  const User = require('../models/User');
+  const origInsertOne = User.collection.insertOne;
+  const origUpdateOne = User.collection.updateOne;
+  User.collection.insertOne = async () => ({ acknowledged: true });
+  User.collection.updateOne = async () => ({ acknowledged: true, modifiedCount: 1 });
+
+  try {
+    // 1. validate() + save() without password normalizes empty strings to undefined
+    const firebaseOnlyUser = new User({
+      name: 'Firebase User',
+      firebaseUid: '',
+      phone: '',
+      email: '',
+    });
+    await firebaseOnlyUser.validate();
+    assert.equal(firebaseOnlyUser.firebaseUid, undefined);
+    assert.equal(firebaseOnlyUser.phone, undefined);
+    assert.equal(firebaseOnlyUser.email, undefined);
+
+    await firebaseOnlyUser.save();
+    assert.equal(firebaseOnlyUser.password, undefined);
+
+    // 2. save() with plaintext password hashes it via bcrypt and passes matchPassword
+    const passwordUser = new User({
+      name: 'Password User',
+      email: 'hook_test@oralytics.test',
+      password: 'HookPassword123!',
+    });
+    await passwordUser.save();
+    assert.ok(passwordUser.password.startsWith('$2'));
+    assert.equal(await passwordUser.matchPassword('HookPassword123!'), true);
+
+    // 3. Re-saving unmodified password skips re-hashing cleanly
+    const existingHash = passwordUser.password;
+    passwordUser.name = 'Updated Hook Name';
+    await passwordUser.save();
+    assert.equal(passwordUser.password, existingHash);
+  } finally {
+    User.collection.insertOne = origInsertOne;
+    User.collection.updateOne = origUpdateOne;
+  }
+});

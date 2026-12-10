@@ -30,7 +30,7 @@ const userSchema = new mongoose.Schema({
   notificationReadIds: [{ type: String }],
 }, { timestamps: true });
 
-userSchema.pre('validate', function (next) {
+userSchema.pre('validate', function () {
   if (this.firebaseUid === '' || this.firebaseUid === null) {
     this.firebaseUid = undefined;
   }
@@ -40,14 +40,12 @@ userSchema.pre('validate', function (next) {
   if (this.email === '' || this.email === null) {
     this.email = undefined;
   }
-  next();
 });
 
-userSchema.pre('save', async function (next) {
-  if (!this.password || !this.isModified('password')) return next();
+userSchema.pre('save', async function () {
+  if (!this.password || !this.isModified('password')) return;
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
-  next();
 });
 
 userSchema.methods.matchPassword = async function (enteredPassword) {
