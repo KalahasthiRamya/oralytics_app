@@ -253,11 +253,21 @@ class HealthProvider with ChangeNotifier {
   List<AppNotificationItem> get readNotifications => _notifications.where((n) => n.isRead).toList();
   int get unreadNotificationCount => unreadNotifications.length;
 
+  void _syncBackendNotificationRead(String id) {
+    if (_syncOnStart && activeUserId != null && id.startsWith('backend_')) {
+      final rawId = id.substring('backend_'.length).trim();
+      if (rawId.isNotEmpty) {
+        ApiService.markNotificationsRead(ids: [rawId]);
+      }
+    }
+  }
+
   void markNotificationAsRead(String id) {
     final index = _notifications.indexWhere((n) => n.id == id);
     if (index != -1 && !_notifications[index].isRead) {
       _notifications[index].isRead = true;
       _saveReadNotifications();
+      _syncBackendNotificationRead(id);
       notifyListeners();
     }
   }
@@ -274,8 +284,12 @@ class HealthProvider with ChangeNotifier {
   void toggleNotificationReadStatus(String id) {
     final index = _notifications.indexWhere((n) => n.id == id);
     if (index != -1) {
-      _notifications[index].isRead = !_notifications[index].isRead;
+      final nextRead = !_notifications[index].isRead;
+      _notifications[index].isRead = nextRead;
       _saveReadNotifications();
+      if (nextRead) {
+        _syncBackendNotificationRead(id);
+      }
       notifyListeners();
     }
   }

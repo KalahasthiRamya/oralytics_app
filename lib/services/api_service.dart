@@ -720,8 +720,16 @@ class ApiService {
     return {'success': false, 'statusCode': res?.statusCode ?? 503, 'message': 'Failed to fetch notifications'};
   }
 
-  static Future<Map<String, dynamic>> markNotificationsRead() async {
-    final res = await _safePost('/notifications/mark-read', {});
+  static Future<Map<String, dynamic>> markNotificationsRead({List<String>? ids}) async {
+    final normalizedIds = ids
+        ?.map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
+    final Map<String, dynamic> body =
+        (normalizedIds != null && normalizedIds.isNotEmpty)
+            ? {'ids': normalizedIds}
+            : {};
+    final res = await _safePost('/notifications/mark-read', body);
     if (res != null && res.statusCode == 200) {
       try {
         return jsonDecode(res.body);

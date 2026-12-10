@@ -1520,3 +1520,73 @@ test('communityController.toggleLike validates ObjectId, handles 404, and toggle
     assert.equal(mockStory.saveCalled, 2);
   });
 });
+
+test('notificationController.markRead supports selective ids (offline store and MongoDB $addToSet) as well as mark-all-read', async () => {
+  const dbConfig = require('../config/db');
+  const User = require('../models/User');
+
+  // 1. Offline selective marking by { ids: ['1'] } and { id: 1 }, plus mark-all-read {}
+  notificationController._clearStoreForTesting();
+  const resSingle = createMockRes();
+  notificationController.markRead({ user: { id: 'notif_sel_user' }, body: { ids: ['1'] } }, resSingle);
+  assert.equal(resSingle.statusCode, 200);
+  assert.equal(resSingle.body.data.find((n) => n.id === 1).read, true);
+  assert.equal(resSingle.body.data.find((n) => n.id === 2).read, true);
+  assert.equal(resSingle.body.data.find((n) => n.id === 3).read, true);
+
+  notificationController._clearStoreForTesting();
+  const resById = createMockRes();
+  notificationController.markRead({ user: { id: 'notif_single_id_user' }, body: { id: 1 } }, resById);
+  assert.equal(resById.statusCode, 200);
+  assert.equal(resById.body.data.find((n) => n.id === 1).read, true);
+
+  notificationController._clearStoreForTesting();
+  const resAll = createMockRes();
+  notificationController.markRead({ user: { id: 'notif_all_user' }, body: {} }, resAll);
+  assert.equal(resAll.statusCode, 200);
+  assert.equal(resAll.body.message, 'All notifications marked as read');
+  assert.equal(resAll.body.data.every((n) => n.read === true), true);
+
+  // 2. MongoDB-connected selective ids uses $addToSet with { $each: ['1'] } and returns merged read states
+  const origIsDbConnected = dbConfig.isDbConnected;
+  const origFindByIdAndUpdate = User.findByIdAndUpdate;
+  const updateCalls = [];
+  dbConfig.isDbConnected = () => true;
+  User.findByIdAndUpdate = async (uid, updateDoc, opts) => {
+    updateCalls.push({ uid, updateDoc, opts });
+    return { _id: uid, notificationReadIds: ['1'] };
+  };
+
+  try {
+    notificationController._clearStoreForTesting();
+    const resMongoSelective = createMockRes();
+    await notificationController.markRead(
+      { user: { id: 'mongo_notif_user' }, body: { ids: ['1'] } },
+      resMongoSelective
+    );
+    assert.equal(resMongoSelective.statusCode, 200);
+    assert.equal(updateCalls.length, 1);
+    assert.equal(updateCalls[0].uid, 'mongo_notif_user');
+    assert.deepEqual(updateCalls[0].updateDoc, {
+      $addToSet: { notificationReadIds: { $each: ['1'] } },
+    });
+    assert.deepEqual(updateCalls[0].opts, { new: true });
+    assert.equal(resMongoSelective.body.data.find((n) => n.id === 1).read, true);
+
+    // Full mark-all-read passes all template IDs
+    const resMongoAll = createMockRes();
+    await notificationController.markRead(
+      { user: { id: 'mongo_notif_user' }, body: {} },
+      resMongoAll
+    );
+    assert.equal(resMongoAll.statusCode, 200);
+    assert.equal(updateCalls.length, 2);
+    assert.deepEqual(updateCalls[1].updateDoc, {
+      $addToSet: { notificationReadIds: { $each: ['1', '2', '3'] } },
+    });
+  } finally {
+    notificationController._clearStoreForTesting();
+    dbConfig.isDbConnected = origIsDbConnected;
+    User.findByIdAndUpdate = origFindByIdAndUpdate;
+  }
+});

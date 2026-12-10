@@ -1160,5 +1160,66 @@ void main() {
 
       await tester.pumpWidget(const SizedBox());
     });
+
+    test('HealthProvider.markNotificationAsRead syncs backend_1 with ids payload while local notif_1 stays local-only', () async {
+      SharedPreferences.setMockInitialValues({
+        'isLoggedIn': true,
+        'access_token': 'notif_sync_jwt',
+        'user_uid': 'notif_sync_user',
+      });
+
+      final markReadPayloads = <Map<String, dynamic>>[];
+      ApiService.debugCandidateBaseUrlsOverride = ['https://mock.oralytics.test/api'];
+      ApiService.debugHttpClientOverride = _MockClient((req) async {
+        if (req.url.path.endsWith('/notifications') && req.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': [
+                {'id': 1, 'title': 'Brushing Reminder', 'body': 'Brush tonight', 'read': false},
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/notifications/mark-read') && req.method == 'POST') {
+          markReadPayloads.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response(jsonEncode({'success': true, 'data': []}), 200);
+        }
+        return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+      });
+
+      final prefs = await SharedPreferences.getInstance();
+      final health = HealthProvider(prefs);
+      await health.fetchNotifications();
+      await Future.delayed(const Duration(milliseconds: 20));
+      markReadPayloads.clear();
+
+      // Local-only demonstration notification must not trigger a backend request
+      health.markNotificationAsRead('notif_1');
+      await Future.delayed(const Duration(milliseconds: 20));
+      expect(markReadPayloads, isEmpty);
+      expect(
+        prefs.getStringList(HealthProvider.storageKeyReadNotificationIds('notif_sync_user')),
+        contains('notif_1'),
+      );
+
+      // Server-backed notification must post {'ids': ['1']}
+      health.markNotificationAsRead('backend_1');
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(markReadPayloads, [
+        {'ids': ['1']},
+      ]);
+
+      // Toggling from read -> unread does not call mark-read; toggling back to read syncs {'ids': ['1']}
+      health.toggleNotificationReadStatus('backend_1');
+      await Future.delayed(const Duration(milliseconds: 20));
+      expect(markReadPayloads.length, 1);
+
+      health.toggleNotificationReadStatus('backend_1');
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(markReadPayloads.length, 2);
+      expect(markReadPayloads.last, {'ids': ['1']});
+    });
   });
 }
