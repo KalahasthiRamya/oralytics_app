@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:oralytics_app/providers/health_provider.dart';
 import 'package:oralytics_app/providers/theme_provider.dart';
 import 'package:oralytics_app/providers/user_provider.dart';
+import 'package:oralytics_app/screens/ai_analysis_screen.dart';
 import 'package:oralytics_app/screens/assessment_screen.dart';
 import 'package:oralytics_app/screens/community_stories_screen.dart';
 import 'package:oralytics_app/screens/edit_profile_screen.dart';
@@ -53,6 +55,8 @@ void main() {
       FirebaseService.debugChangePasswordOverride = null;
       FirebaseService.debugSignOutOverride = null;
       FirebaseService.debugGetIdTokenOverride = null;
+      EditProfileScreen.debugIsWebOverride = null;
+      AiAnalysisScreen.debugIsWebOverride = null;
     });
 
     test('HealthProvider isolates cached habit data by user ID and resets on logout', () async {
@@ -926,6 +930,105 @@ void main() {
         ),
       );
       expect(emailField.readOnly, isTrue);
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    test('EditProfileScreen.resolveInitialAvatarFile skips File checks on Web and empty paths', () {
+      expect(
+        EditProfileScreen.resolveInitialAvatarFile('blob:http://localhost/avatar', isWeb: true),
+        isNull,
+      );
+      expect(
+        EditProfileScreen.resolveInitialAvatarFile(null, isWeb: false),
+        isNull,
+      );
+      expect(
+        EditProfileScreen.resolveInitialAvatarFile('', isWeb: false),
+        isNull,
+      );
+      expect(
+        EditProfileScreen.resolveInitialAvatarFile('/nonexistent/oralytics/avatar.png', isWeb: false),
+        isNull,
+      );
+    });
+
+    testWidgets('EditProfileScreen initializes safely on Web with avatarPath and renders NetworkImage', (tester) async {
+      EditProfileScreen.debugIsWebOverride = true;
+      addTearDown(() => EditProfileScreen.debugIsWebOverride = null);
+
+      SharedPreferences.setMockInitialValues({
+        'isLoggedIn': false,
+        'user_uid': 'web_avatar_user',
+        'user_name': 'Web User',
+        'user_email': 'web@oralytics.test',
+        'user_avatar_path': 'blob:http://localhost/web-avatar-1',
+      });
+
+      final prefs = await SharedPreferences.getInstance();
+      final userProvider = UserProvider(prefs);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<UserProvider>.value(value: userProvider),
+            ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider(prefs)),
+          ],
+          child: const MaterialApp(home: EditProfileScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final avatar = tester.widget<CircleAvatar>(find.byType(CircleAvatar));
+      expect(avatar.backgroundImage, isA<NetworkImage>());
+      expect((avatar.backgroundImage as NetworkImage).url, 'blob:http://localhost/web-avatar-1');
+      expect(find.byIcon(Icons.person), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('AiAnalysisScreen renders NetworkImage fallback on Web and preserves Image.file on non-Web', (tester) async {
+      // Web path: must render Image.network and handle broken image gracefully via errorBuilder
+      AiAnalysisScreen.debugIsWebOverride = true;
+      addTearDown(() => AiAnalysisScreen.debugIsWebOverride = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AiAnalysisScreen(
+            imagePickerOverride: (_) async => XFile('blob:http://localhost/scan-preview-1'),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Gallery'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final webImage = tester.widget<Image>(find.byType(Image));
+      expect(webImage.image, isA<NetworkImage>());
+      expect((webImage.image as NetworkImage).url, 'blob:http://localhost/scan-preview-1');
+      expect(find.text('Image preview unavailable'), findsOneWidget);
+
+      // Non-Web path: must preserve Image.file rendering
+      AiAnalysisScreen.debugIsWebOverride = false;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AiAnalysisScreen(
+            imagePickerOverride: (_) async => XFile('/tmp/local_oral_scan.jpg'),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Gallery'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final nativeImage = tester.widget<Image>(find.byType(Image));
+      expect(nativeImage.image, isA<FileImage>());
 
       await tester.pumpWidget(const SizedBox());
     });

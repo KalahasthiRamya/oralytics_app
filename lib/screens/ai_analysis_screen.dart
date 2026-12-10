@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
@@ -5,6 +6,11 @@ import 'package:image_picker/image_picker.dart';
 import 'score_screen.dart';
 
 class AiAnalysisScreen extends StatefulWidget {
+  @visibleForTesting
+  static bool? debugIsWebOverride;
+
+  static bool get _isWeb => debugIsWebOverride ?? kIsWeb;
+
   final Future<XFile?> Function(ImageSource source)? imagePickerOverride;
   final Duration scanStepDuration;
 
@@ -178,12 +184,39 @@ class _AiAnalysisScreenState extends State<AiAnalysisScreen> with SingleTickerPr
                       alignment: Alignment.center,
                       children: [
                         if (_selectedImage != null)
-                          Image.file(
-                            File(_selectedImage!.path),
-                            fit: BoxFit.cover,
-                            width: double.infinity,
-                            height: double.infinity,
-                          )
+                          AiAnalysisScreen._isWeb
+                              ? Image.network(
+                                  _selectedImage!.path,
+                                  fit: BoxFit.cover,
+                                  width: double.infinity,
+                                  height: double.infinity,
+                                  errorBuilder: (context, error, stackTrace) {
+                                    return Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.broken_image_outlined,
+                                          size: 48,
+                                          color: theme.colorScheme.onSurfaceVariant,
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          'Image preview unavailable',
+                                          style: theme.textTheme.bodySmall?.copyWith(
+                                            color: theme.colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                )
+                              : Image.file(
+                                  File(_selectedImage!.path),
+                                  fit: BoxFit.cover,
+                                  width: double.infinity,
+                                  height: double.infinity,
+                                )
                         else
                           Column(
                             mainAxisAlignment: MainAxisAlignment.center,

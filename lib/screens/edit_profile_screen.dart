@@ -9,6 +9,23 @@ import '../widgets/country_phone_input.dart';
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key});
 
+  @visibleForTesting
+  static bool? debugIsWebOverride;
+
+  static bool get _isWeb => debugIsWebOverride ?? kIsWeb;
+
+  /// Resolves a local avatar [File] on non-Web platforms without invoking
+  /// `dart:io` filesystem checks on Web or for empty paths.
+  @visibleForTesting
+  static File? resolveInitialAvatarFile(String? avatarPath, {bool? isWeb}) {
+    final effectiveIsWeb = isWeb ?? _isWeb;
+    if (effectiveIsWeb || avatarPath == null || avatarPath.isEmpty) {
+      return null;
+    }
+    final file = File(avatarPath);
+    return file.existsSync() ? file : null;
+  }
+
   static const List<String> genderOptions = [
     'Male',
     'Female',
@@ -50,9 +67,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
     _phoneController = TextEditingController(text: user.phone);
     _ageController = TextEditingController(text: user.age);
     
-    if (user.avatarPath != null && File(user.avatarPath!).existsSync()) {
-      _avatarImage = File(user.avatarPath!);
-    }
+    _avatarImage = EditProfileScreen.resolveInitialAvatarFile(user.avatarPath);
 
     // Safely check if user.gender is in the valid items list
     _selectedGender = EditProfileScreen.genderOptions.contains(user.gender) 
@@ -116,7 +131,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
 
       final String imagePath = pickedFile.path;
 
-      if (!kIsWeb) {
+      if (!EditProfileScreen._isWeb) {
         final file = File(imagePath);
         if (!file.existsSync() || file.lengthSync() == 0) {
           if (mounted) {
@@ -133,7 +148,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
 
       if (mounted) {
         setState(() {
-          if (!kIsWeb) {
+          if (!EditProfileScreen._isWeb) {
             _avatarImage = File(imagePath);
           }
         });
@@ -165,10 +180,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
 
   void _showImageSourcePicker() {
     final userProvider = context.read<UserProvider>();
-    final bool hasAvatar = (_avatarImage != null && _avatarImage!.existsSync()) ||
+    final bool isWeb = EditProfileScreen._isWeb;
+    final bool hasAvatar =
+        (!isWeb && _avatarImage != null && _avatarImage!.existsSync()) ||
         (userProvider.avatarPath != null &&
             userProvider.avatarPath!.isNotEmpty &&
-            (kIsWeb || File(userProvider.avatarPath!).existsSync()));
+            (isWeb || File(userProvider.avatarPath!).existsSync()));
 
     showModalBottomSheet(
       context: context,
@@ -319,10 +336,25 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final userProvider = context.watch<UserProvider>();
-    final bool hasAvatar = (_avatarImage != null && _avatarImage!.existsSync()) ||
+    final bool isWeb = EditProfileScreen._isWeb;
+    final bool hasAvatar =
+        (!isWeb && _avatarImage != null && _avatarImage!.existsSync()) ||
         (userProvider.avatarPath != null &&
             userProvider.avatarPath!.isNotEmpty &&
-            (kIsWeb || File(userProvider.avatarPath!).existsSync()));
+            (isWeb || File(userProvider.avatarPath!).existsSync()));
+
+    ImageProvider? avatarImageProvider;
+    if (userProvider.avatarPath != null && userProvider.avatarPath!.isNotEmpty) {
+      if (isWeb) {
+        avatarImageProvider = NetworkImage(userProvider.avatarPath!);
+      } else if (File(userProvider.avatarPath!).existsSync()) {
+        avatarImageProvider = FileImage(File(userProvider.avatarPath!));
+      } else if (_avatarImage != null && _avatarImage!.existsSync()) {
+        avatarImageProvider = FileImage(_avatarImage!);
+      }
+    } else if (!isWeb && _avatarImage != null && _avatarImage!.existsSync()) {
+      avatarImageProvider = FileImage(_avatarImage!);
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -347,15 +379,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
                       CircleAvatar(
                         radius: 56,
                         backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.12),
-                        backgroundImage: (userProvider.avatarPath != null && userProvider.avatarPath!.isNotEmpty)
-                            ? (kIsWeb
-                                ? NetworkImage(userProvider.avatarPath!) as ImageProvider
-                                : (File(userProvider.avatarPath!).existsSync()
-                                    ? FileImage(File(userProvider.avatarPath!))
-                                    : (_avatarImage != null && _avatarImage!.existsSync() ? FileImage(_avatarImage!) : null)))
-                            : (_avatarImage != null && _avatarImage!.existsSync()
-                                ? FileImage(_avatarImage!)
-                                : null),
+                        backgroundImage: avatarImageProvider,
+                        onBackgroundImageError: avatarImageProvider != null ? (_, _) {} : null,
                         child: !hasAvatar
                             ? Icon(Icons.person, size: 64, color: theme.colorScheme.primary)
                             : null,
