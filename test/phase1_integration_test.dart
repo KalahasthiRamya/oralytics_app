@@ -18,6 +18,9 @@ import 'package:oralytics_app/screens/forgot_password_screen.dart';
 import 'package:oralytics_app/screens/home_screen.dart';
 import 'package:oralytics_app/screens/login_screen.dart';
 import 'package:oralytics_app/screens/main_navigation.dart';
+import 'package:oralytics_app/screens/notifications_screen.dart';
+import 'package:oralytics_app/screens/privacy_settings_screen.dart';
+import 'package:oralytics_app/screens/profile_screen.dart';
 import 'package:oralytics_app/screens/recovery_center_screen.dart';
 import 'package:oralytics_app/screens/signup_screen.dart';
 import 'package:oralytics_app/services/api_service.dart';
@@ -1220,6 +1223,90 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 30));
       expect(markReadPayloads.length, 2);
       expect(markReadPayloads.last, {'ids': ['1']});
+    });
+
+    testWidgets('EditProfileScreen email lock visual clarity, NotificationsScreen wellness notice, and ProfileScreen Delete Account navigation', (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      SharedPreferences.setMockInitialValues({
+        'isLoggedIn': false,
+        'user_uid': 'ui_polish_user',
+        'user_name': 'UI Polish User',
+        'user_email': 'polish@oralytics.test',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final userProvider = UserProvider(prefs);
+
+      // 1. EditProfileScreen email field is readOnly with forbidden cursor and lock icon
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<UserProvider>.value(value: userProvider),
+            ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider(prefs)),
+          ],
+          child: const MaterialApp(home: EditProfileScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final emailTextField = tester.widget<TextField>(
+        find.descendant(
+          of: find.widgetWithText(TextFormField, 'Email Address'),
+          matching: find.byType(TextField),
+        ),
+      );
+      expect(emailTextField.readOnly, isTrue);
+      expect(emailTextField.mouseCursor, SystemMouseCursors.forbidden);
+      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+
+      // 2. NotificationsScreen shows WELLNESS REMINDERS banner
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => HealthProvider(prefs, syncOnStart: false)),
+          ],
+          child: const MaterialApp(home: NotificationsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('WELLNESS REMINDERS'), findsOneWidget);
+      expect(
+        find.text('Activity reminders and habit milestones sync with your account and are informational only—not verified clinical appointments or medical diagnoses.'),
+        findsOneWidget,
+      );
+
+      // 3. ProfileScreen surfaces Delete Account button routing to PrivacySettingsScreen
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<UserProvider>.value(value: userProvider),
+            ChangeNotifierProvider(create: (_) => HealthProvider(prefs, syncOnStart: false)),
+            ChangeNotifierProvider(create: (_) => ThemeProvider(prefs)),
+          ],
+          child: const MaterialApp(home: ProfileScreen()),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 1800));
+      await tester.pumpAndSettle();
+
+      final deleteBtn = find.text('Delete Account');
+      await tester.scrollUntilVisible(
+        deleteBtn,
+        300.0,
+        scrollable: find.byType(Scrollable),
+      );
+      await tester.pumpAndSettle();
+      expect(deleteBtn, findsOneWidget);
+      await tester.tap(deleteBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PrivacySettingsScreen), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
     });
   });
 }

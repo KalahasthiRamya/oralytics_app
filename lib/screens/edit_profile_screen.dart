@@ -450,35 +450,38 @@ class _EditProfileScreenState extends State<EditProfileScreen> with TickerProvid
                 AnimatedOpacity(
                   opacity: _startAnimations ? 1.0 : 0.0,
                   duration: const Duration(milliseconds: 500),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: _emailFocus.hasFocus
-                          ? [BoxShadow(color: theme.colorScheme.primary.withValues(alpha: 0.25), blurRadius: 8)]
-                          : [],
-                    ),
-                    child: TextFormField(
-                      controller: _emailController,
-                      focusNode: _emailFocus,
-                      readOnly: true,
-                      enableInteractiveSelection: true,
-                      keyboardType: TextInputType.emailAddress,
-                      decoration: InputDecoration(
-                        labelText: 'Email Address',
-                        helperText:
-                            'Managed through verified Firebase Authentication and cannot be changed here.',
-                        helperMaxLines: 2,
-                        prefixIcon: const Icon(Icons.email_outlined),
-                        suffixIcon: const Icon(Icons.lock_outline, size: 18),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                  child: TextFormField(
+                    controller: _emailController,
+                    focusNode: _emailFocus,
+                    readOnly: true,
+                    mouseCursor: SystemMouseCursors.forbidden,
+                    enableInteractiveSelection: true,
+                    keyboardType: TextInputType.emailAddress,
+                    style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+                    decoration: InputDecoration(
+                      labelText: 'Email Address',
+                      helperText:
+                          'Managed through verified Firebase Authentication and cannot be changed here.',
+                      helperMaxLines: 2,
+                      filled: true,
+                      fillColor: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                      prefixIcon: Icon(Icons.email_outlined, color: theme.colorScheme.onSurfaceVariant),
+                      suffixIcon: Icon(Icons.lock_outline, size: 18, color: theme.colorScheme.onSurfaceVariant),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide(color: theme.colorScheme.outline.withValues(alpha: 0.4)),
                       ),
-                      validator: (val) {
-                        if (val == null || val.trim().isEmpty) return 'Please enter your email';
-                        if (!val.contains('@')) return 'Enter a valid email address';
-                        return null;
-                      },
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide(color: theme.colorScheme.outline.withValues(alpha: 0.4)),
+                      ),
                     ),
+                    validator: (val) {
+                      if (val == null || val.trim().isEmpty) return 'Please enter your email';
+                      if (!val.contains('@')) return 'Enter a valid email address';
+                      return null;
+                    },
                   ),
                 ),
                 const SizedBox(height: 18),

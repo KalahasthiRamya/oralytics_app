@@ -1840,8 +1840,12 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      // Demonstration disclaimer
-      expect(find.textContaining('PROTOTYPE / DEMONSTRATION MODE: Notifications are illustrative examples and do not represent verified clinical appointments or diagnostic assessments.'), findsOneWidget);
+      // Wellness notice disclaimer
+      expect(find.text('WELLNESS REMINDERS'), findsOneWidget);
+      expect(
+        find.textContaining('Activity reminders and habit milestones sync with your account and are informational only—not verified clinical appointments or medical diagnoses.'),
+        findsOneWidget,
+      );
 
       // Truthful sample labels
       expect(find.text('Demonstration Reminder: Dental Checkup'), findsOneWidget);
