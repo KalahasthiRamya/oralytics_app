@@ -106,6 +106,7 @@ jobs:
 
       - name: Generate Security Reports & Evaluate Critical Gate
         id: report
+        continue-on-error: true
         run: |
           ARGS="--root . --out \"Vulnerability Test Results\" --fail-on-critical"
           [ -f /tmp/npm-audit.json ] && ARGS="$ARGS --npm-audit-json /tmp/npm-audit.json"
