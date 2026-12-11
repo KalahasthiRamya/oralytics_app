@@ -13,9 +13,25 @@ import 'relapse_prevention_screen.dart';
 import 'counselling_techniques_screen.dart';
 import 'alcohol_recovery_screen.dart';
 import 'guided_meditation_screen.dart';
+import 'community_stories_screen.dart';
 
-class RecoveryCenterScreen extends StatelessWidget {
+class RecoveryCenterScreen extends StatefulWidget {
   const RecoveryCenterScreen({super.key});
+
+  @override
+  State<RecoveryCenterScreen> createState() => _RecoveryCenterScreenState();
+}
+
+class _RecoveryCenterScreenState extends State<RecoveryCenterScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.read<HealthProvider>().fetchRecoveryData();
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -161,6 +177,13 @@ class _SmokingRecoveryTab extends StatelessWidget {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MoneySavedScreen())),
         ),
+        ListTile(
+          leading: const Icon(Icons.groups_rounded, color: Colors.teal),
+          title: Text('Community Stories', style: theme.textTheme.titleLarge),
+          subtitle: const Text('Read & share recovery journeys.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CommunityStoriesScreen())),
+        ),
         const SizedBox(height: 32),
         Text('Your Progress', style: theme.textTheme.headlineMedium),
         const SizedBox(height: 16),
@@ -176,13 +199,20 @@ class _SmokingRecoveryTab extends StatelessWidget {
               Text('Smoke-Free Streak', style: theme.textTheme.bodyMedium),
               const SizedBox(height: 8),
               Text('${healthProvider.smokeFreeDays} Days', style: theme.textTheme.displayMedium?.copyWith(color: theme.colorScheme.primary)),
+              if (healthProvider.smokingRecovery?['recoveryStage'] != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '${healthProvider.smokingRecovery!['recoveryStage']} • ${healthProvider.smokingRecovery!['cigarettesAvoided'] ?? 0} avoided',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
               const SizedBox(height: 16),
               LinearProgressIndicator(
                 value: (healthProvider.smokeFreeDays / 7).clamp(0.0, 1.0),
                 color: theme.colorScheme.primary,
               ),
               const SizedBox(height: 8),
-              Text('Next milestone: 1 Week', style: theme.textTheme.bodySmall),
+              Text('Next milestone: ${healthProvider.smokeFreeDays < 7 ? "1 Week" : "30 Days"}', style: theme.textTheme.bodySmall),
             ],
           ),
         ),
@@ -247,6 +277,9 @@ class _AlcoholRecoveryTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final healthProvider = context.watch<HealthProvider>();
+    final int alcoholFreeDays = healthProvider.alcoholFreeDays;
+    final dynamic unitsSaved = healthProvider.alcoholRecovery?['unitsSaved'];
     return ListView(
       padding: const EdgeInsets.all(24.0),
       children: [
@@ -354,6 +387,13 @@ class _AlcoholRecoveryTab extends StatelessWidget {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MoneySavedScreen())),
         ),
+        ListTile(
+          leading: const Icon(Icons.groups_rounded, color: Colors.teal),
+          title: Text('Community Stories', style: theme.textTheme.titleLarge),
+          subtitle: const Text('Read & share peer recovery journeys.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CommunityStoriesScreen())),
+        ),
         const SizedBox(height: 32),
         Text('Your Progress', style: theme.textTheme.headlineMedium),
         const SizedBox(height: 16),
@@ -368,14 +408,18 @@ class _AlcoholRecoveryTab extends StatelessWidget {
             children: [
               Text('Alcohol-Free Streak', style: theme.textTheme.bodyMedium),
               const SizedBox(height: 8),
-              Text('7 Days', style: theme.textTheme.displayMedium?.copyWith(color: theme.colorScheme.primary)),
+              Text('$alcoholFreeDays Days', style: theme.textTheme.displayMedium?.copyWith(color: theme.colorScheme.primary)),
+              if (unitsSaved != null) ...[
+                const SizedBox(height: 4),
+                Text('$unitsSaved drink units avoided', style: theme.textTheme.bodySmall),
+              ],
               const SizedBox(height: 16),
               LinearProgressIndicator(
-                value: 1.0,
+                value: (alcoholFreeDays / 14).clamp(0.0, 1.0),
                 color: theme.colorScheme.primary,
               ),
               const SizedBox(height: 8),
-              Text('Next milestone: 14 Days', style: theme.textTheme.bodySmall),
+              Text('Next milestone: ${alcoholFreeDays < 7 ? "7 Days" : "14 Days"}', style: theme.textTheme.bodySmall),
             ],
           ),
         ),

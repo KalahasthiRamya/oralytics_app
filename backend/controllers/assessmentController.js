@@ -2,6 +2,7 @@ const { successResponse, errorResponse } = require('../utils/apiResponse');
 const AIService = require('../services/aiService');
 const dbStore = require('../data/dbStore');
 const HealthAssessment = require('../models/HealthAssessment');
+const User = require('../models/User');
 const { isDbConnected } = require('../config/db');
 
 const submitAssessment = async (req, res) => {
@@ -9,28 +10,53 @@ const submitAssessment = async (req, res) => {
     const userId = req.user ? req.user.id : 'demo_user';
     const data = req.body || {};
 
-    const aiReport = AIService.generateOralHealthReport({
-      cigarettesPerDay: data.cigarettesPerDay || 5,
-      drinksPerWeek: data.alcoholDrinksPerWeek || 3,
-      symptoms: data.oralSymptoms || ['Dry mouth'],
+    let userDoc = null;
+    if (isDbConnected() && userId !== 'demo_user') {
+      try {
+        userDoc = await User.findById(userId).select('-password');
+      } catch (_) {}
+    } else if (userId !== 'demo_user') {
+      userDoc = dbStore.getUserById(userId);
+    }
+
+    const tempAssessment = {
+      smokingDuration: data.smokingDuration || '2-5 years',
+      cigarettesPerDay: data.cigarettesPerDay !== undefined ? Number(data.cigarettesPerDay) : 5,
+      alcoholDrinksPerWeek: data.alcoholDrinksPerWeek !== undefined ? Number(data.alcoholDrinksPerWeek) : 3,
+      waterIntakeLiters: data.waterIntakeLiters !== undefined ? Number(data.waterIntakeLiters) : 2.0,
+      sleepHours: data.sleepHours || 'Great (7-8 hrs)',
+      brushingFrequency: data.brushingFrequency || 'Twice Daily',
+      flossing: data.flossing,
+      mouthwashUsage: data.mouthwashUsage,
+      oralSymptoms: Array.isArray(data.oralSymptoms) ? data.oralSymptoms : ['Dry mouth'],
+    };
+
+    const userHealthInput = AIService.mapUserHealthInput(userDoc, tempAssessment);
+    const aiReport = await AIService.predictOralHealthWithPython(userHealthInput, {
+      cigarettesPerDay: tempAssessment.cigarettesPerDay,
+      drinksPerWeek: tempAssessment.alcoholDrinksPerWeek,
+      symptoms: tempAssessment.oralSymptoms,
     });
 
     const assessmentPayload = {
       userId,
-      smokingDuration: data.smokingDuration || '2-5 years',
-      cigarettesPerDay: data.cigarettesPerDay !== undefined ? data.cigarettesPerDay : 5,
+      smokingDuration: tempAssessment.smokingDuration,
+      cigarettesPerDay: tempAssessment.cigarettesPerDay,
       smokingTriggers: data.smokingTriggers || ['Stress'],
-      alcoholDrinksPerWeek: data.alcoholDrinksPerWeek !== undefined ? data.alcoholDrinksPerWeek : 3,
+      alcoholDrinksPerWeek: tempAssessment.alcoholDrinksPerWeek,
       alcoholFrequency: data.alcoholFrequency || 'Weekly',
-      waterIntakeLiters: data.waterIntakeLiters !== undefined ? data.waterIntakeLiters : 2.0,
-      sleepHours: data.sleepHours || 'Great (7-8 hrs)',
-      brushingFrequency: data.brushingFrequency || 'Twice Daily',
+      waterIntakeLiters: tempAssessment.waterIntakeLiters,
+      sleepHours: tempAssessment.sleepHours,
+      brushingFrequency: tempAssessment.brushingFrequency,
       flossing: typeof data.flossing === 'string' ? (data.flossing !== 'never' && data.flossing !== 'false') : (data.flossing !== undefined ? Boolean(data.flossing) : true),
       mouthwashUsage: typeof data.mouthwashUsage === 'string' ? (data.mouthwashUsage !== 'never' && data.mouthwashUsage !== 'false') : (data.mouthwashUsage !== undefined ? Boolean(data.mouthwashUsage) : false),
-      oralSymptoms: data.oralSymptoms || ['Dry mouth'],
+      oralSymptoms: tempAssessment.oralSymptoms,
       toothStainingLevel: data.toothStainingLevel || 'Mild Stains',
       oralHealthScore: aiReport.oralHealthScore || 85,
       riskBreakdown: aiReport.riskBreakdown || { gumBleedingRisk: 45, enamelStainRisk: 65, dryMouthRisk: 30 },
+      summaryText: aiReport.summaryText || '',
+      source: aiReport.source || 'clinical-fallback-engine',
+      isMachineLearning: Boolean(aiReport.isMachineLearning),
       createdAt: new Date().toISOString(),
     };
 
@@ -45,6 +71,9 @@ const submitAssessment = async (req, res) => {
           assessmentPayload,
           { upsert: true, new: true }
         );
+        if (userId !== 'demo_user') {
+          await User.findByIdAndUpdate(userId, { oralHealthScore: assessmentPayload.oralHealthScore });
+        }
       } catch (dbErr) {
         console.warn("MongoDB Assessment Save warning:", dbErr.message);
       }

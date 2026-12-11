@@ -16,6 +16,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> with SingleTi
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        final hp = context.read<HealthProvider>();
+        if (hp.activeUserId != null) {
+          hp.fetchNotifications();
+        }
+      }
+    });
   }
 
   @override
@@ -187,7 +195,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> with SingleTi
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'PROTOTYPE / DEMONSTRATION MODE',
+                  'WELLNESS REMINDERS',
                   style: TextStyle(
                     color: Colors.amber.shade900,
                     fontWeight: FontWeight.bold,
@@ -197,7 +205,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> with SingleTi
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'PROTOTYPE / DEMONSTRATION MODE: Notifications are illustrative examples and do not represent verified clinical appointments or diagnostic assessments.',
+                  'Activity reminders and habit milestones sync with your account and are informational only—not verified clinical appointments or medical diagnoses.',
                   style: TextStyle(
                     color: theme.textTheme.bodyMedium?.color ?? Colors.black87,
                     fontSize: 12.5,

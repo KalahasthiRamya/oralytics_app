@@ -74,25 +74,68 @@ const exportPDFReport = async (req, res) => {
     let user = { name: 'Oralytics User', email: 'user@oralytics.app' };
     let healthData = {
       oralHealthScore: 78,
-      smokeFreeDays: 14,
-      alcoholFreeDays: 7,
-      hydrationStreak: 7,
+      smokeFreeDays: 0,
+      alcoholFreeDays: 0,
+      hydrationStreak: 0,
+      riskBreakdown: null,
+      recommendations: [],
     };
 
     if (userId) {
       if (isDbConnected()) {
         try {
           const userDoc = await User.findById(userId);
-          if (userDoc) user = { name: userDoc.name, email: userDoc.email };
+          if (userDoc) {
+            user = {
+              name: userDoc.name,
+              email: userDoc.email,
+              phone: userDoc.phone || 'N/A',
+              age: userDoc.age || '25',
+              gender: userDoc.gender || 'N/A',
+            };
+          }
 
           const assessmentDoc = await HealthAssessment.findOne({ userId });
-          if (assessmentDoc) healthData.oralHealthScore = assessmentDoc.oralHealthScore || 78;
+          if (assessmentDoc) {
+            healthData.oralHealthScore = assessmentDoc.oralHealthScore ?? 78;
+            healthData.riskBreakdown = assessmentDoc.riskBreakdown || null;
+          } else if (userDoc && typeof userDoc.oralHealthScore === 'number') {
+            healthData.oralHealthScore = userDoc.oralHealthScore;
+          }
+
+          const smokeLogs = await SmokingHabit.find({ userId }).sort({ loggedAt: -1 }).limit(1);
+          if (smokeLogs.length > 0) {
+            const diffDays = Math.floor((Date.now() - new Date(smokeLogs[0].loggedAt).getTime()) / (1000 * 60 * 60 * 24));
+            healthData.smokeFreeDays = Math.max(0, diffDays);
+          }
+
+          const alcoholLogs = await AlcoholHabit.find({ userId }).sort({ loggedAt: -1 }).limit(1);
+          if (alcoholLogs.length > 0) {
+            const diffDays = Math.floor((Date.now() - new Date(alcoholLogs[0].loggedAt).getTime()) / (1000 * 60 * 60 * 24));
+            healthData.alcoholFreeDays = Math.max(0, diffDays);
+          }
+
+          const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+          const waterDocs = await WaterTracking.find({ userId, loggedAt: { $gte: sevenDaysAgo } });
+          const totalWater7d = waterDocs.reduce((sum, w) => sum + (w.liters || 0.25), 0);
+          healthData.hydrationStreak = Math.min(7, Math.floor(totalWater7d / 2.0));
         } catch (_) {}
       } else {
         const localUser = dbStore.getUserById(userId);
-        if (localUser) user = { name: localUser.name, email: localUser.email };
+        if (localUser) {
+          user = {
+            name: localUser.name,
+            email: localUser.email,
+            phone: localUser.phone || 'N/A',
+            age: localUser.age || '25',
+            gender: localUser.gender || 'N/A',
+          };
+        }
         const assessment = dbStore.getAssessmentByUserId(userId);
-        if (assessment) healthData.oralHealthScore = assessment.oralHealthScore || 78;
+        if (assessment) {
+          healthData.oralHealthScore = assessment.oralHealthScore ?? 78;
+          healthData.riskBreakdown = assessment.riskBreakdown || null;
+        }
       }
     }
 

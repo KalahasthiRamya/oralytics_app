@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/health_provider.dart';
 import '../services/api_service.dart';
-import 'ai_analysis_screen.dart';
+import 'score_screen.dart';
 
 class AssessmentScreen extends StatefulWidget {
   const AssessmentScreen({super.key});
@@ -63,9 +63,10 @@ class _AssessmentScreenState extends State<AssessmentScreen> with TickerProvider
     {'emoji': '🥱', 'title': 'Poor (< 5 hrs)'},
   ];
 
-  // Question 9: Tooth AR Scan
+  // Question 9: Tooth Visual Check (Optional)
   bool _isScanning = false;
   bool _scanComplete = false;
+  bool _isSubmitting = false;
   final IconData? _selectedMockImage = Icons.sentiment_satisfied_alt;
   late AnimationController _laserController;
 
@@ -85,19 +86,23 @@ class _AssessmentScreenState extends State<AssessmentScreen> with TickerProvider
     super.dispose();
   }
 
-  void _nextStep() {
+  Future<void> _nextStep() async {
+    if (_isSubmitting) return;
+
     if (_currentStep == 8 && !_scanComplete) {
       _startScan();
       return;
     }
-    
+
     if (_currentStep < _totalSteps - 1) {
       _pageController.nextPage(
         duration: const Duration(milliseconds: 500),
         curve: Curves.easeOutCubic,
       );
     } else {
-      // Calculate dynamic analyzed score
+      setState(() => _isSubmitting = true);
+
+      // Compute baseline fallback score locally in case network is unavailable
       int calculatedScore = 85;
       calculatedScore -= (_cigarettesPerDay * 2).toInt();
       calculatedScore -= (_drinksPerWeek * 1.5).toInt();
@@ -108,8 +113,9 @@ class _AssessmentScreenState extends State<AssessmentScreen> with TickerProvider
       if (_waterLiters >= 2.0) calculatedScore += 5;
       if (_brushingFrequency == 'Twice Daily' && _usesFloss) calculatedScore += 5;
 
-      final finalScore = calculatedScore.clamp(40, 98);
-      context.read<HealthProvider>().updateScore(finalScore);
+      final fallbackScore = calculatedScore.clamp(40, 98);
+      final healthProvider = context.read<HealthProvider>();
+      healthProvider.updateScore(fallbackScore);
 
       final assessmentPayload = {
         'smokingDuration': '2-5 years',
@@ -126,11 +132,20 @@ class _AssessmentScreenState extends State<AssessmentScreen> with TickerProvider
         'toothStainingLevel': _selectedStainLevel,
       };
 
-      // Persist to MongoDB Atlas via authenticated API
-      ApiService.submitAssessment(assessmentPayload);
+      // Persist to MongoDB & compute real FastAPI ML score + risk prediction
+      final res = await ApiService.submitAssessment(assessmentPayload);
+      if (res['success'] == true) {
+        healthProvider.applyAssessmentResult(res);
+      } else {
+        await healthProvider.fetchAIAnalysis();
+      }
+      await healthProvider.fetchAIRecommendations();
+
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
 
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const AiAnalysisScreen()),
+        MaterialPageRoute(builder: (_) => const ScoreScreen()),
       );
     }
   }
@@ -203,13 +218,19 @@ class _AssessmentScreenState extends State<AssessmentScreen> with TickerProvider
                   style: ElevatedButton.styleFrom(
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   ),
-                  onPressed: _nextStep,
-                  child: Text(
-                    _currentStep == 8
-                        ? (_scanComplete ? 'Continue to Summary' : 'Scan Smile & Continue')
-                        : (_currentStep == _totalSteps - 1 ? 'Analyze Oral Health' : 'Continue'),
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
+                  onPressed: _isSubmitting ? null : _nextStep,
+                  child: _isSubmitting
+                      ? const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                        )
+                      : Text(
+                          _currentStep == 8
+                              ? (_scanComplete ? 'Continue to Summary' : 'Confirm Check & Continue')
+                              : (_currentStep == _totalSteps - 1 ? 'Analyze with AI Model' : 'Continue'),
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
                 ),
               ),
             ),
@@ -548,9 +569,9 @@ class _AssessmentScreenState extends State<AssessmentScreen> with TickerProvider
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text('Tooth Surface Scan', style: theme.textTheme.displayMedium),
+          Text('Visual Self-Check Step', style: theme.textTheme.displayMedium),
           const SizedBox(height: 8),
-          const Text('Scan your smile to complete the AI diagnostic analysis', textAlign: TextAlign.center),
+          const Text('Optional readiness animation before running FastAPI ML assessment analysis on your questionnaire responses.', textAlign: TextAlign.center),
           const SizedBox(height: 32),
           Stack(
             alignment: Alignment.center,

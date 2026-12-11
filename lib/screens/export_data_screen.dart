@@ -179,23 +179,44 @@ class _ExportDataScreenState extends State<ExportDataScreen> with TickerProvider
                         ),
                         pw.TableRow(
                           children: [
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Gingival Bleeding Index')),
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text(user.wantsToReduceBleeding ? 'Moderate Risk' : 'Low Risk')),
+                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Gingival Bleeding Risk')),
+                            pw.Padding(
+                              padding: const pw.EdgeInsets.all(6),
+                              child: pw.Text(
+                                health.riskBreakdown?['gumBleedingRisk'] != null
+                                    ? '${health.riskBreakdown!['gumBleedingRisk']}%'
+                                    : (user.wantsToReduceBleeding ? 'Moderate Risk' : 'Not Assessed'),
+                              ),
+                            ),
                             pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Soft bristle brushing & daily interdental flossing.')),
                           ],
                         ),
                         pw.TableRow(
                           children: [
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Enamel Stain Vulnerability')),
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text(user.wantsToWhitenTeeth ? 'Target Area' : 'Stable')),
+                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Enamel Stain Risk')),
+                            pw.Padding(
+                              padding: const pw.EdgeInsets.all(6),
+                              child: pw.Text(
+                                health.riskBreakdown?['enamelStainRisk'] != null
+                                    ? '${health.riskBreakdown!['enamelStainRisk']}%'
+                                    : (user.wantsToWhitenTeeth ? 'Target Area' : 'Not Assessed'),
+                              ),
+                            ),
                             pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Enamel remineralization paste & whitening control.')),
                           ],
                         ),
                         pw.TableRow(
                           children: [
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Plaque Accumulation Rate')),
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Controlled')),
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('2-minute timed brushing morning & night.')),
+                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Dry Mouth Risk')),
+                            pw.Padding(
+                              padding: const pw.EdgeInsets.all(6),
+                              child: pw.Text(
+                                health.riskBreakdown?['dryMouthRisk'] != null
+                                    ? '${health.riskBreakdown!['dryMouthRisk']}%'
+                                    : 'Not Assessed',
+                              ),
+                            ),
+                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Maintain 2.5L daily hydration & xylitol moisture support.')),
                           ],
                         ),
                       ],
@@ -222,7 +243,7 @@ class _ExportDataScreenState extends State<ExportDataScreen> with TickerProvider
                           children: [
                             pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Tobacco / Smoke Cessation')),
                             pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('${health.smokeFreeDays} Consecutive Days')),
-                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('₹${health.moneySaved} Saved')),
+                            pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('\$${health.moneySaved.toStringAsFixed(2)} Saved')),
                           ],
                         ),
                         pw.TableRow(

@@ -2,9 +2,9 @@ name: Oralytics Production CI/CD Pipeline
 
 on:
   push:
-    branches: [ main, production ]
+    branches: [ main, production, fix/p0-staging-remediation, 'staging/*' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, production, fix/p0-staging-remediation, 'staging/*' ]
 
 jobs:
   # ----------------------------------------------------
@@ -41,11 +41,14 @@ jobs:
         working-directory: ./backend
         run: npm ci
 
+      - name: Run Flutter Analyze
+        run: flutter analyze --no-fatal-infos
+
       - name: Run Flutter Tests
         run: flutter test
 
       - name: Build Android Release AAB
-        run: flutter build appbundle --release
+        run: flutter build appbundle --release --android-project-arg allowDebugReleaseSigning=true
 
       - name: Upload Android Release Artifact
         uses: actions/upload-artifact@v4
@@ -72,6 +75,10 @@ jobs:
         working-directory: ./backend
         run: npm ci
 
+      - name: Run Backend Unit & Auth Tests
+        working-directory: ./backend
+        run: node --test tests/backend.test.js tests/firebase_auth.test.js
+
       - name: Build Docker Container
         run: docker build -t oralytics/backend:latest ./backend
 
@@ -88,7 +95,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Install AI Dependencies
         working-directory: ./ai_engine
@@ -98,6 +105,10 @@ jobs:
       - name: Train ML Models & Validate
         working-directory: ./ai_engine
         run: python models/train_models.py
+
+      - name: Run AI Engine Unit Tests
+        working-directory: ./ai_engine
+        run: python -W error::UserWarning -m unittest test_ai_engine.py -v
 
       - name: Build AI Microservice Docker Image
         run: docker build -t oralytics/ai_engine:latest ./ai_engine

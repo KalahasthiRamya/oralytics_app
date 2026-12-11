@@ -10,6 +10,10 @@ import 'chat_assistant_screen.dart';
 import 'oral_cancer_awareness_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
+import 'dental_profile_screen.dart';
+import 'assessment_screen.dart';
+import 'score_screen.dart';
+import 'community_stories_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -305,15 +309,18 @@ class _HomeScreenState extends State<HomeScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Good Morning,', style: theme.textTheme.bodyLarge),
-                  Text(
-                    userProvider.name.split(' ').first,
-                    style: theme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Good Morning,', style: theme.textTheme.bodyLarge),
+                    Text(
+                      userProvider.name.split(' ').first,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
               ),
               if (!isDesktop)
                 Row(
@@ -368,10 +375,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text('Oral Health Index', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                                const SizedBox(width: 8),
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                   decoration: BoxDecoration(
@@ -535,114 +544,199 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 32),
 
-          // Desktop Side-by-Side: Interactive Tooth Map & Clinical Insights
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                flex: isDesktop ? 6 : 12,
-                child: ResponsiveCard(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text('Interactive Tooth Map', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                          TextButton.icon(
-                            onPressed: () {},
-                            icon: const Icon(Icons.zoom_in, size: 18),
-                            label: const Text('32 Tooth Arch'),
+          // Interactive Tooth Map & Clinical Insights (responsive across Mobile, Tablet, and Desktop)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final toothMapCard = ResponsiveCard(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Interactive Tooth Map',
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      const SizedBox(
-                        height: 340,
-                        child: InteractiveToothMap(),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (isDesktop) const SizedBox(width: 24),
-              if (isDesktop)
-                Expanded(
-                  flex: 6,
-                  child: Column(
-                    children: [
-                      // AI Insights Action Card
-                      ResponsiveCard(
-                        padding: const EdgeInsets.all(24),
-                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatAssistantScreen())),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(16),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primary.withValues(alpha: 0.15),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Icon(Icons.auto_awesome_rounded, color: theme.colorScheme.primary, size: 36),
-                            ),
-                            const SizedBox(width: 20),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text('AI Dental Assistant', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 4),
-                                  const Text('Ask questions about gum bleeding, whitening, dry mouth, or craving support.', style: TextStyle(color: Colors.grey, fontSize: 13)),
-                                ],
-                              ),
-                            ),
-                            const Icon(Icons.arrow_forward_ios_rounded, size: 18),
-                          ],
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      // Cancer Self-Check Banner
-                      InkWell(
-                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const OralCancerAwarenessScreen())),
-                        borderRadius: BorderRadius.circular(24),
-                        child: Container(
-                          padding: const EdgeInsets.all(24),
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => const DentalProfileScreen()),
+                            );
+                          },
+                          icon: const Icon(Icons.zoom_in, size: 18),
+                          label: const Text('32 Tooth Arch'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    InteractiveToothMap(userId: userProvider.uid),
+                  ],
+                ),
+              );
+
+              final actionCardsColumn = Column(
+                children: [
+                  // AI Insights Action Card
+                  ResponsiveCard(
+                    padding: const EdgeInsets.all(20),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatAssistantScreen())),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: [Colors.teal.shade700, Colors.teal.shade400],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            borderRadius: BorderRadius.circular(24),
+                            color: theme.colorScheme.primary.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(18),
                           ),
-                          child: Row(
+                          child: Icon(Icons.auto_awesome_rounded, color: theme.colorScheme.primary, size: 32),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.2), shape: BoxShape.circle),
-                                child: const Icon(Icons.health_and_safety, color: Colors.white, size: 36),
-                              ),
-                              const SizedBox(width: 16),
-                              const Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Oral Cancer Self-Check', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                                    SizedBox(height: 4),
-                                    Text('Learn early warning signs & preventative self-exam guides.', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                                  ],
-                                ),
-                              ),
-                              const Icon(Icons.chevron_right, color: Colors.white),
+                              Text('AI Dental Assistant', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+                              const SizedBox(height: 4),
+                              const Text('Ask questions about gum bleeding, whitening, dry mouth, or craving support.', style: TextStyle(color: Colors.grey, fontSize: 13)),
                             ],
                           ),
                         ),
-                      ),
-                    ],
+                        const Icon(Icons.arrow_forward_ios_rounded, size: 18),
+                      ],
+                    ),
                   ),
-                ),
-            ],
+                  const SizedBox(height: 14),
+                  // AI Risk Report & Retake Assessment Card
+                  ResponsiveCard(
+                    padding: const EdgeInsets.all(20),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => healthProvider.riskBreakdown != null
+                            ? const ScoreScreen()
+                            : const AssessmentScreen(),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.indigo.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          child: const Icon(Icons.analytics_outlined, color: Colors.indigo, size: 30),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                healthProvider.riskBreakdown != null ? 'AI Risk & Score Report' : 'Oral Health Assessment',
+                                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text('Run ML risk prediction or view your latest assessment summary.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AssessmentScreen())),
+                          child: const Text('Retake'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  // Cancer Self-Check Banner (available on ALL screen sizes including mobile)
+                  InkWell(
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const OralCancerAwarenessScreen())),
+                    borderRadius: BorderRadius.circular(24),
+                    child: Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [Colors.teal.shade700, Colors.teal.shade400],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.2), shape: BoxShape.circle),
+                            child: const Icon(Icons.health_and_safety, color: Colors.white, size: 32),
+                          ),
+                          const SizedBox(width: 16),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Oral Cancer Self-Check', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
+                                SizedBox(height: 4),
+                                Text('Learn early warning signs & preventative self-exam guides.', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right, color: Colors.white),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  // Community Recovery Stories Card (available on mobile & desktop)
+                  ResponsiveCard(
+                    padding: const EdgeInsets.all(18),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CommunityStoriesScreen())),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.groups_rounded, color: Colors.teal, size: 28),
+                        SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Community Stories', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                              SizedBox(height: 2),
+                              Text('Explore & share peer recovery milestones.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.chevron_right, color: Colors.grey),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+
+              if (isDesktop) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 6, child: toothMapCard),
+                    const SizedBox(width: 24),
+                    Expanded(flex: 6, child: actionCardsColumn),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  toothMapCard,
+                  const SizedBox(height: 20),
+                  actionCardsColumn,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 32),
         ],

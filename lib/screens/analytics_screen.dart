@@ -32,6 +32,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
       CurvedAnimation(parent: _ringController, curve: Curves.easeOutCubic),
     );
     _ringController.forward();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.read<HealthProvider>().fetchWeeklyReport();
+      }
+    });
   }
 
   @override
@@ -102,6 +107,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
             // Interactive Habit Reduction Simulator Slider
             _buildInteractiveSimulatorCard(theme, healthProvider),
             const SizedBox(height: 28),
+
+            // Live Backend Weekly Summary (if synced)
+            if (healthProvider.weeklyReport != null) ...[
+              _buildWeeklyBackendSummaryCard(theme, healthProvider.weeklyReport!),
+              const SizedBox(height: 28),
+            ],
 
             // Interactive Milestones & Badges
             Text('Milestone Progress', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
@@ -671,13 +682,68 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _buildSimResult('Monthly Savings', '₹$monthlySavings', Colors.green.shade700, theme),
+              _buildSimResult('Monthly Savings', '\$$monthlySavings', Colors.green.shade700, theme),
               _buildSimResult('Microvascular Flow', '+$scoreBoost%', Colors.teal, theme),
               _buildSimResult('Enamel Defense', 'High', Colors.blue.shade700, theme),
             ],
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildWeeklyBackendSummaryCard(ThemeData theme, Map<String, dynamic> report) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('Weekly Server Summary', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+              Text(
+                report['period']?.toString() ?? 'Last 7 Days',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              _buildSummaryPill('Cigarettes (7d): ${report['cigarettesLogged7Days'] ?? 0}', Colors.orange, theme),
+              _buildSummaryPill('Alcohol (7d): ${report['alcoholLogged7Days'] ?? 0}', Colors.purple, theme),
+              _buildSummaryPill('Water (7d): ${report['waterLiters7Days'] ?? 0}L', Colors.blue, theme),
+              _buildSummaryPill('Goal Days: ${report['waterGoalMetDays'] ?? 0}/7', Colors.teal, theme),
+            ],
+          ),
+          if (report['scoreTrend'] != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Trend: ${report['scoreTrend']} • Gum inflammation outlook: ${report['gumBleedingReduction'] ?? '10% reduction'}',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.7)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSummaryPill(String text, Color color, ThemeData theme) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
     );
   }
 

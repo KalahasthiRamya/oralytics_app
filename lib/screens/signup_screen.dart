@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/user_provider.dart';
+import 'email_verification_screen.dart';
 import 'login_screen.dart';
 import 'assessment_screen.dart';
 
@@ -84,6 +85,20 @@ class _SignupScreenState extends State<SignupScreen> {
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const AssessmentScreen()),
           (route) => false,
+        );
+      } else if (result['verificationRequired'] == true) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => EmailVerificationScreen(
+              email: (result['email'] ?? _emailController.text.trim()).toString(),
+              isSignup: true,
+              initialEmailSent: result['verificationEmailSent'] == true,
+              pendingName: _nameController.text.trim(),
+              pendingPhone: _phoneController.text.trim(),
+              pendingAge: _ageController.text.trim(),
+              pendingGender: _selectedGender,
+            ),
+          ),
         );
       } else {
         final message = result['message'] ?? 'Registration failed.';
@@ -176,8 +191,11 @@ class _SignupScreenState extends State<SignupScreen> {
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
                   ),
                   validator: (val) {
-                    if (val == null || val.trim().isEmpty) return 'Please enter your email';
-                    if (!val.contains('@')) return 'Enter a valid email address';
+                    final trimmed = val?.trim() ?? '';
+                    if (trimmed.isEmpty) return 'Please enter your email';
+                    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(trimmed)) {
+                      return 'Enter a valid email address';
+                    }
                     return null;
                   },
                 ),

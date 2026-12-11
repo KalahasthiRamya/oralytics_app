@@ -14,43 +14,22 @@ const handleValidationErrors = (req, res, next) => {
 };
 
 const validateSignup = [
-  body('name').trim().notEmpty().withMessage('Full name is required.'),
-  body('email').trim().isEmail().withMessage('Valid email address is required.').normalizeEmail(),
-  body('password')
-    .isLength({ min: 6 })
-    .withMessage('Password must be at least 6 characters long.'),
+  body('name')
+    .optional({ values: 'falsy' })
+    .isString()
+    .trim()
+    .isLength({ min: 1, max: 120 })
+    .withMessage('Full name must be between 1 and 120 characters.'),
+  body('age').optional({ values: 'falsy' }).isString().trim(),
+  body('gender').optional({ values: 'falsy' }).isString().trim(),
+  body('phone').optional({ values: 'falsy' }).isString().trim(),
   handleValidationErrors,
 ];
 
-const validateLogin = [
-  body('identifier').trim().notEmpty().withMessage('Email or phone number is required.'),
-  body('password').notEmpty().withMessage('Password is required.'),
-  handleValidationErrors,
-];
-
-const validatePhoneOtp = [
-  body('phone').trim().notEmpty().withMessage('Valid phone number is required.'),
-  handleValidationErrors,
-];
-
-const validateForgotPassword = [
-  body('email').trim().isEmail().withMessage('Valid email address is required.').normalizeEmail(),
-  handleValidationErrors,
-];
-
-const validateResetPassword = [
-  body('email').trim().isEmail().withMessage('Valid email address is required.').normalizeEmail(),
-  body('code').trim().isLength({ min: 6, max: 6 }).withMessage('6-digit reset code is required.'),
-  body('newPassword')
-    .isLength({ min: 6 })
-    .withMessage('New password must be at least 6 characters long.'),
-  handleValidationErrors,
-];
+const validateLogin = [handleValidationErrors];
 
 module.exports = {
   validateSignup,
   validateLogin,
-  validatePhoneOtp,
-  validateForgotPassword,
-  validateResetPassword,
+  handleValidationErrors,
 };

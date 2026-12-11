@@ -1,10 +1,23 @@
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.api.GradleException
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
+val allowDebugReleaseSigning =
+    project.findProperty("allowDebugReleaseSigning")?.toString()?.toBoolean() == true
+
+val requiredSigningProps = listOf("keyAlias", "keyPassword", "storeFile", "storePassword")
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+    val missingSigningProps = requiredSigningProps.filter {
+        keystoreProperties.getProperty(it).isNullOrBlank()
+    }
+    if (missingSigningProps.isNotEmpty()) {
+        throw GradleException(
+            "Invalid android/key.properties: missing or blank properties: ${missingSigningProps.joinToString(", ")}"
+        )
+    }
 }
 
 plugins {
@@ -44,21 +57,31 @@ android {
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
             create("release") {
-                keyAlias = keystoreProperties["keyAlias"] as String?
-                keyPassword = keystoreProperties["keyPassword"] as String?
-                storeFile = keystoreProperties["storeFile"]?.let { file(it) }
-                storePassword = keystoreProperties["storePassword"] as String?
+                keyAlias = keystoreProperties.getProperty("keyAlias")?.trim()
+                keyPassword = keystoreProperties.getProperty("keyPassword")?.trim()
+                storeFile = keystoreProperties.getProperty("storeFile")?.trim()?.let { file(it) }
+                storePassword = keystoreProperties.getProperty("storePassword")?.trim()
             }
         }
     }
 
     buildTypes {
         release {
+            val requestedReleaseTask = gradle.startParameter.taskNames.any {
+                it.contains("bundleRelease", ignoreCase = true) ||
+                    it.contains("assembleRelease", ignoreCase = true)
+            }
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
-            } else {
-                // Signing with debug keys for local testing until key.properties is supplied
+            } else if (allowDebugReleaseSigning) {
+                println(
+                    "[ORALYTICS SIGNING WARNING] Using debug signing for local/CI staging verification because allowDebugReleaseSigning=true."
+                )
                 signingConfig = signingConfigs.getByName("debug")
+            } else if (requestedReleaseTask) {
+                throw GradleException(
+                    "Release signing configuration missing: create android/key.properties with storeFile, storePassword, keyAlias, and keyPassword (or pass -PallowDebugReleaseSigning=true for local staging/CI test builds)."
+                )
             }
         }
     }

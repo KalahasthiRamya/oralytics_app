@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'dart:async';
 import 'onboarding_screen.dart';
+import 'login_screen.dart';
 import 'main_navigation.dart';
 import '../providers/user_provider.dart';
 
@@ -69,7 +70,16 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
     // 5. Navigate away
     if (mounted) {
       final user = Provider.of<UserProvider>(context, listen: false);
-      final nextScreen = user.isLoggedIn ? const MainNavigation() : const OnboardingScreen();
+      final hasCompletedOnboarding = user.prefs.getBool('has_completed_onboarding') ?? false;
+
+      final Widget nextScreen;
+      if (user.isLoggedIn) {
+        nextScreen = const MainNavigation();
+      } else if (hasCompletedOnboarding) {
+        nextScreen = const LoginScreen();
+      } else {
+        nextScreen = const OnboardingScreen();
+      }
       
       Navigator.of(context).pushReplacement(
         PageRouteBuilder(

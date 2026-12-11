@@ -63,17 +63,27 @@ class LocalFileDB {
     return (this.data.users || []).find(u => u.id === id);
   }
 
+  findUserByFirebaseUid(firebaseUid) {
+    const normUid = firebaseUid ? String(firebaseUid).trim() : '';
+    if (!normUid) return undefined;
+    return (this.data.users || []).find(u => u.firebaseUid && u.firebaseUid === normUid);
+  }
+
   findUserByEmailOrPhone(email, phone) {
     const normEmail = email ? email.trim().toLowerCase() : '';
     const normPhone = phone ? phone.trim().replaceAll(' ', '') : '';
     return (this.data.users || []).find(u => 
-      (normEmail && u.email.toLowerCase() === normEmail) ||
-      (normPhone && u.phone.replaceAll(' ', '') === normPhone)
+      (normEmail && u.email && u.email.toLowerCase() === normEmail) ||
+      (normPhone && u.phone && u.phone.replaceAll(' ', '') === normPhone)
     );
   }
 
   saveUser(user) {
-    const idx = (this.data.users || []).findIndex(u => u.id === user.id || (user.email && u.email.toLowerCase() === user.email.toLowerCase()));
+    const idx = (this.data.users || []).findIndex(u =>
+      u.id === user.id ||
+      (user.firebaseUid && u.firebaseUid && u.firebaseUid === user.firebaseUid) ||
+      (user.email && u.email && u.email.toLowerCase() === user.email.toLowerCase())
+    );
     if (idx >= 0) {
       this.data.users[idx] = { ...this.data.users[idx], ...user };
     } else {

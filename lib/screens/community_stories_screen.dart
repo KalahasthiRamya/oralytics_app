@@ -114,13 +114,6 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
   bool _isLoading = true;
   SharedPreferences? _prefs;
 
-  String get _baseUrl {
-    final base = ApiService.candidateBaseUrls.isNotEmpty
-        ? ApiService.candidateBaseUrls.first
-        : 'http://localhost:5000/api';
-    return '$base/community';
-  }
-
   @override
   void initState() {
     super.initState();
@@ -160,48 +153,33 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
       await CommunityStoriesScreen.saveCachedStories(prefs, samples);
     }
 
-    if (ApiService.candidateBaseUrls.isEmpty) {
-      if (mounted && _isLoading) {
-        setState(() => _isLoading = false);
-      }
-      return;
-    }
-
-    http.Client? client;
     try {
-      client = widget.httpClient ?? http.Client();
-      final response = await client
-          .get(Uri.parse('$_baseUrl/stories'))
-          .timeout(const Duration(seconds: 2));
-
-      if (response.statusCode == 200) {
-        final dynamic decoded = json.decode(response.body);
-        if (decoded is List) {
-          final List<Map<String, dynamic>> remoteStories = [];
-          for (final item in decoded) {
-            if (item is Map) {
-              remoteStories.add(Map<String, dynamic>.from(item));
-            }
-          }
-          if (remoteStories.isNotEmpty) {
-            // Preserve user-created stories saved on this device
-            final userCreated = _stories.where((s) => s['isUserCreated'] == true).toList();
-            final updated = [...userCreated, ...remoteStories];
-            if (mounted) {
-              setState(() {
-                _stories = updated;
-              });
-            }
-            await CommunityStoriesScreen.saveCachedStories(prefs, updated);
-          }
+      final remoteStories = await ApiService.fetchCommunityStories(
+        httpClient: widget.httpClient,
+      );
+      if (remoteStories != null && remoteStories.isNotEmpty) {
+        final remoteIds = remoteStories
+            .map((s) => s['id']?.toString())
+            .whereType<String>()
+            .toSet();
+        // Preserve only unsynced local-only notes not yet on the server
+        final unsyncedLocal = _stories
+            .where(
+              (s) =>
+                  s['isUserCreated'] == true &&
+                  (s['id']?.toString().startsWith('local_') ?? false) &&
+                  !remoteIds.contains(s['id']?.toString()),
+            )
+            .toList();
+        final updated = [...unsyncedLocal, ...remoteStories];
+        if (mounted) {
+          setState(() {
+            _stories = updated;
+          });
         }
+        await CommunityStoriesScreen.saveCachedStories(prefs, updated);
       }
-    } catch (e) {
-      debugPrint("Community stories fetch handled safely: $e");
     } finally {
-      if (widget.httpClient == null && client != null) {
-        client.close();
-      }
       if (mounted) {
         setState(() => _isLoading = false);
       }
@@ -230,6 +208,33 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
     final prefs = _prefs ?? await SharedPreferences.getInstance();
     _prefs = prefs;
     await CommunityStoriesScreen.saveCachedStories(prefs, _stories);
+
+    final storyId = story['id']?.toString() ?? '';
+    final bool isServerStory = storyId.isNotEmpty &&
+        !storyId.startsWith('local_') &&
+        !storyId.startsWith('sample_') &&
+        story['isEducationalSample'] != true;
+
+    if (isServerStory) {
+      final res = await ApiService.toggleCommunityStoryLike(storyId);
+      if (res['success'] == true && res['data'] is Map && mounted) {
+        final data = res['data'] as Map;
+        final targetIndex = _stories.indexWhere((s) => s['id']?.toString() == storyId);
+        if (targetIndex != -1) {
+          setState(() {
+            if (data['likes'] != null) {
+              _stories[targetIndex]['likes'] = (data['likes'] is int)
+                  ? data['likes']
+                  : int.tryParse(data['likes'].toString()) ?? _stories[targetIndex]['likes'];
+            }
+            if (data['isLiked'] != null) {
+              _stories[targetIndex]['isLiked'] = data['isLiked'] == true;
+            }
+          });
+          await CommunityStoriesScreen.saveCachedStories(prefs, _stories);
+        }
+      }
+    }
   }
 
   void _showShareStoryModal() {
@@ -283,24 +288,40 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
                   final userName = user.name.trim().isNotEmpty ? user.name.trim() : 'My Journey Note';
                   final milestone = 'Smoke-free for ${health.smokeFreeDays} days';
 
-                  final newStory = <String, dynamic>{
-                    'id': 'local_${DateTime.now().millisecondsSinceEpoch}',
-                    'name': userName,
-                    'milestone': milestone,
-                    'story': text,
-                    'likes': 0,
-                    'isLiked': false,
-                    'isUserCreated': true,
-                    'isEducationalSample': false,
-                    'createdAt': DateTime.now().toIso8601String(),
-                  };
-
                   final scaffoldMessenger = ScaffoldMessenger.of(context);
                   Navigator.of(sheetContext).pop();
 
-                  setState(() {
-                    _stories.insert(0, newStory);
-                  });
+                  final apiRes = await ApiService.createCommunityStory(
+                    name: userName,
+                    milestone: milestone,
+                    story: text,
+                  );
+
+                  final bool syncedToServer =
+                      apiRes['success'] == true && apiRes['story'] is Map<String, dynamic>;
+
+                  final Map<String, dynamic> newStory = syncedToServer
+                      ? {
+                          ...Map<String, dynamic>.from(apiRes['story'] as Map<String, dynamic>),
+                          'isUserCreated': true,
+                        }
+                      : <String, dynamic>{
+                          'id': 'local_${DateTime.now().millisecondsSinceEpoch}',
+                          'name': userName,
+                          'milestone': milestone,
+                          'story': text,
+                          'likes': 0,
+                          'isLiked': false,
+                          'isUserCreated': true,
+                          'isEducationalSample': false,
+                          'createdAt': DateTime.now().toIso8601String(),
+                        };
+
+                  if (mounted) {
+                    setState(() {
+                      _stories.insert(0, newStory);
+                    });
+                  }
 
                   final prefs = _prefs ?? await SharedPreferences.getInstance();
                   _prefs = prefs;
@@ -308,9 +329,13 @@ class _CommunityStoriesScreenState extends State<CommunityStoriesScreen> {
 
                   if (!mounted) return;
                   scaffoldMessenger.showSnackBar(
-                    const SnackBar(
-                      content: Text('Your journey note has been saved locally on this device.'),
-                      duration: Duration(seconds: 3),
+                    SnackBar(
+                      content: Text(
+                        syncedToServer
+                            ? 'Your story has been shared with the community!'
+                            : 'Your journey note has been saved locally on this device.',
+                      ),
+                      duration: const Duration(seconds: 3),
                     ),
                   );
                 },

@@ -1,18 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/user_provider.dart';
-import '../services/firebase_service.dart';
-import '../widgets/country_phone_input.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/responsive_card.dart';
+import 'email_verification_screen.dart';
 import 'signup_screen.dart';
 import 'forgot_password_screen.dart';
 import 'main_navigation.dart';
 
 class LoginScreen extends StatefulWidget {
   final String? prefilledEmail;
-  final String? prefilledPhone;
-  const LoginScreen({super.key, this.prefilledEmail, this.prefilledPhone});
+  const LoginScreen({super.key, this.prefilledEmail});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -21,14 +19,11 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _emailController;
-  late final TextEditingController _phoneController;
   final _passwordController = TextEditingController();
 
   final _emailFocus = FocusNode();
-  final _phoneFocus = FocusNode();
   final _passwordFocus = FocusNode();
 
-  bool _isPhoneLogin = true;
   bool _obscureText = true;
   bool _isLoading = false;
 
@@ -39,15 +34,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   void initState() {
     super.initState();
     _emailController = TextEditingController(text: widget.prefilledEmail ?? '');
-    _phoneController = TextEditingController(text: widget.prefilledPhone ?? '');
-
-    if (widget.prefilledEmail != null &&
-        widget.prefilledEmail!.isNotEmpty &&
-        (widget.prefilledPhone == null || widget.prefilledPhone!.isEmpty)) {
-      _isPhoneLogin = false;
-    } else {
-      _isPhoneLogin = true;
-    }
 
     _animationController = AnimationController(
       vsync: this,
@@ -59,7 +45,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     );
 
     _emailFocus.addListener(_onFocusChange);
-    _phoneFocus.addListener(_onFocusChange);
     _passwordFocus.addListener(_onFocusChange);
   }
 
@@ -71,10 +56,8 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   void dispose() {
     _animationController.dispose();
     _emailController.dispose();
-    _phoneController.dispose();
     _passwordController.dispose();
     _emailFocus.dispose();
-    _phoneFocus.dispose();
     _passwordFocus.dispose();
     super.dispose();
   }
@@ -84,10 +67,10 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       setState(() => _isLoading = true);
 
       final userProvider = context.read<UserProvider>();
-      final identifier = _isPhoneLogin ? _phoneController.text : _emailController.text;
+      final email = _emailController.text.trim().toLowerCase();
 
       final result = await userProvider.loginWithCredentials(
-        identifier,
+        email,
         _passwordController.text,
       );
 
@@ -98,6 +81,26 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const MainNavigation()),
           (route) => false,
+        );
+      } else if (result['verificationRequired'] == true) {
+        final targetEmail = (result['email'] ?? email).toString();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result['message'] ??
+                  'Email verification is required before signing in.',
+            ),
+            backgroundColor: Colors.orange.shade800,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => EmailVerificationScreen(
+              email: targetEmail,
+              isSignup: false,
+            ),
+          ),
         );
       } else {
         final statusCode = result['statusCode'];
@@ -141,8 +144,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
               Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) => SignupScreen(
-                    prefilledEmail: _emailController.text,
-                    prefilledPhone: _phoneController.text,
+                    prefilledEmail: _emailController.text.trim(),
                   ),
                 ),
               );
@@ -150,254 +152,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
             child: const Text('Create Account'),
           ),
         ],
-      ),
-    );
-  }
-
-  void _showGoogleAccountPicker() {
-    _showOAuthUnavailableDialog('Google');
-  }
-
-  void _showMicrosoftAccountPicker() {
-    _showOAuthUnavailableDialog('Microsoft');
-  }
-
-  void _showOAuthUnavailableDialog(String provider) {
-    final isMicrosoft = provider == 'Microsoft';
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: Row(
-          children: [
-            Icon(
-              provider == 'Google' ? Icons.g_mobiledata : Icons.window,
-              color: provider == 'Google' ? const Color(0xFF4285F4) : const Color(0xFF00A4EF),
-              size: 28,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text('$provider Sign-In'),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              isMicrosoft
-                  ? 'Microsoft Sign-In is currently unavailable because Microsoft Entra ID application integration is not configured on this system.'
-                  : 'OAuth 2.0 Single Sign-On requires registered client credentials (OAuth Client ID) in the $provider developer console.',
-              style: const TextStyle(fontSize: 14, height: 1.4),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.blue.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
-              ),
-              child: const Row(
-                children: [
-                  Icon(Icons.security_rounded, color: Colors.blue, size: 20),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'To protect your health records and prevent unauthorized account access, unverified claims are blocked. Please sign in with verified Email & Password or SMS Phone OTP.',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() => _isPhoneLogin = false);
-            },
-            child: const Text('Use Email & Password'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _sendRealPhoneVerificationCode() async {
-    final phone = _phoneController.text.trim();
-    if (phone.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a valid phone number.')),
-      );
-      return;
-    }
-
-    setState(() => _isLoading = true);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Sending SMS OTP code...'), duration: Duration(seconds: 2)),
-    );
-
-    await FirebaseService.sendPhoneVerificationCode(
-      phoneNumber: phone,
-      onCodeSent: (verificationId, resendToken) {
-        if (!mounted) return;
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('📱 SMS OTP Verification Code sent to $phone'),
-            backgroundColor: const Color(0xFF14B8A6),
-            duration: const Duration(seconds: 4),
-          ),
-        );
-        _openSmsCodeVerificationSheet(verificationId, phone);
-      },
-      onError: (errorMessage) {
-        if (!mounted) return;
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('📱 SMS Verification Failed: $errorMessage'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            duration: const Duration(seconds: 6),
-          ),
-        );
-      },
-      onAutoVerified: (credential) async {
-        if (!mounted) return;
-        setState(() => _isLoading = false);
-        String? idToken;
-        try {
-          final userCred = await FirebaseService.auth.signInWithCredential(credential);
-          idToken = await userCred.user?.getIdToken();
-        } catch (_) {}
-        if (!mounted) return;
-        final res = await context.read<UserProvider>().loginWithPhoneOtp(
-          phone: phone,
-          idToken: idToken,
-        );
-        if (res['success'] == true && mounted) {
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(builder: (_) => const MainNavigation()),
-            (route) => false,
-          );
-        }
-      },
-    );
-  }
-
-  void _openSmsCodeVerificationSheet(String verificationId, String phone) {
-    final controllers = List.generate(6, (_) => TextEditingController());
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(left: 24, right: 24, top: 28, bottom: MediaQuery.of(ctx).viewInsets.bottom + 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2))),
-            const SizedBox(height: 20),
-            const Icon(Icons.sms_outlined, color: Color(0xFF14B8A6), size: 48),
-            const SizedBox(height: 12),
-            Text('Enter 6-Digit SMS OTP Code', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            Text('Sent via SMS to $phone', style: TextStyle(color: Colors.grey.shade700), textAlign: TextAlign.center),
-            const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: List.generate(6, (i) => SizedBox(
-                width: 44,
-                child: TextField(
-                  controller: controllers[i],
-                  autofocus: i == 0,
-                  textAlign: TextAlign.center,
-                  keyboardType: TextInputType.number,
-                  maxLength: 1,
-                  decoration: InputDecoration(
-                    hintText: '${i + 1}',
-                    counterText: '',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onChanged: (val) {
-                    if (val.isNotEmpty && i < 5) FocusScope.of(ctx).nextFocus();
-                  },
-                ),
-              )),
-            ),
-            const SizedBox(height: 28),
-            SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: ElevatedButton(
-                onPressed: () async {
-                  final smsCode = controllers.map((c) => c.text).join();
-                  if (smsCode.length < 6) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Please enter all 6 digits of the OTP code.')),
-                    );
-                    return;
-                  }
-
-                  Navigator.pop(ctx);
-
-                  final verifyResult = await FirebaseService.verifySmsCode(
-                    verificationId: verificationId,
-                    smsCode: smsCode,
-                  );
-
-                  if (!mounted) return;
-
-                  if (verifyResult['success'] == true) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('✅ Phone SMS verification successful!'),
-                        backgroundColor: Colors.green,
-                      ),
-                    );
-                    final userProv = context.read<UserProvider>();
-                    String? idToken;
-                    try {
-                      final cred = verifyResult['userCredential'];
-                      if (cred != null) {
-                        idToken = await cred.user?.getIdToken();
-                      }
-                    } catch (_) {}
-                    final res = await userProv.loginWithPhoneOtp(
-                      phone: phone,
-                      idToken: idToken,
-                      otp: smsCode,
-                    );
-                    if (res['success'] == true && mounted) {
-                      Navigator.of(context).pushAndRemoveUntil(
-                        MaterialPageRoute(builder: (_) => const MainNavigation()),
-                        (route) => false,
-                      );
-                    }
-                  } else {
-                    final msg = verifyResult['message'] ?? 'SMS OTP Verification Failed.';
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('⚠️ $msg'),
-                        backgroundColor: Theme.of(context).colorScheme.error,
-                        duration: const Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                },
-                child: const Text('Verify & Sign In'),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -536,7 +290,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
 
   Widget _buildLoginForm(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     return Form(
       key: _formKey,
@@ -566,126 +319,61 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           ),
           const SizedBox(height: 6),
           Text(
-            'Sign in to access your Oral Health Dashboard',
+            'Sign in with your registered email address and password',
             style: theme.textTheme.bodyMedium?.copyWith(color: Colors.grey),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 24),
-          Container(
-            height: 48,
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: isDark ? Colors.grey.shade900 : Colors.grey.shade100,
-              borderRadius: BorderRadius.circular(24),
+          TextFormField(
+            controller: _emailController,
+            focusNode: _emailFocus,
+            keyboardType: TextInputType.emailAddress,
+            decoration: InputDecoration(
+              labelText: 'Email Address',
+              hintText: 'alex.johnson@oralytics.app',
+              prefixIcon: const Icon(Icons.email_outlined),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
             ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: GestureDetector(
-                    onTap: () => setState(() => _isPhoneLogin = true),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: _isPhoneLogin ? theme.colorScheme.surface : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Center(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.phone_iphone, size: 18, color: _isPhoneLogin ? theme.colorScheme.primary : Colors.grey),
-                            const SizedBox(width: 6),
-                            Text('Phone / OTP', style: TextStyle(fontWeight: _isPhoneLogin ? FontWeight.bold : FontWeight.normal)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: GestureDetector(
-                    onTap: () => setState(() => _isPhoneLogin = false),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: !_isPhoneLogin ? theme.colorScheme.surface : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Center(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.email_outlined, size: 18, color: !_isPhoneLogin ? theme.colorScheme.primary : Colors.grey),
-                            const SizedBox(width: 6),
-                            Text('Email', style: TextStyle(fontWeight: !_isPhoneLogin ? FontWeight.bold : FontWeight.normal)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+            validator: (value) {
+              final trimmed = value?.trim() ?? '';
+              if (trimmed.isEmpty) return 'Please enter your registered email address';
+              if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(trimmed)) {
+                return 'Enter a valid registered email address';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: _passwordController,
+            focusNode: _passwordFocus,
+            obscureText: _obscureText,
+            decoration: InputDecoration(
+              labelText: 'Password',
+              prefixIcon: const Icon(Icons.lock_outline),
+              suffixIcon: IconButton(
+                icon: Icon(_obscureText ? Icons.visibility_off : Icons.visibility),
+                onPressed: () => setState(() => _obscureText = !_obscureText),
+              ),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            validator: (value) {
+              if (value == null || value.isEmpty) return 'Please enter your password';
+              return null;
+            },
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const ForgotPasswordScreen()),
+                );
+              },
+              child: const Text('Forgot Password?'),
             ),
           ),
-          const SizedBox(height: 20),
-          if (_isPhoneLogin) ...[
-            CountryPhoneInput(
-              controller: _phoneController,
-              focusNode: _phoneFocus,
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: _sendRealPhoneVerificationCode,
-              icon: const Icon(Icons.phonelink_ring),
-              label: const Text('Send 6-Digit SMS Code'),
-            ),
-          ] else ...[
-            TextFormField(
-              controller: _emailController,
-              focusNode: _emailFocus,
-              keyboardType: TextInputType.emailAddress,
-              decoration: InputDecoration(
-                labelText: 'Email Address',
-                hintText: 'alex.johnson@oralytics.app',
-                prefixIcon: const Icon(Icons.email_outlined),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) return 'Please enter your email';
-                if (!value.contains('@')) return 'Enter a valid email address';
-                return null;
-              },
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _passwordController,
-              focusNode: _passwordFocus,
-              obscureText: _obscureText,
-              decoration: InputDecoration(
-                labelText: 'Password',
-                prefixIcon: const Icon(Icons.lock_outline),
-                suffixIcon: IconButton(
-                  icon: Icon(_obscureText ? Icons.visibility_off : Icons.visibility),
-                  onPressed: () => setState(() => _obscureText = !_obscureText),
-                ),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-              ),
-              validator: (value) {
-                if (value == null || value.isEmpty) return 'Please enter your password';
-                return null;
-              },
-            ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ForgotPasswordScreen()),
-                  );
-                },
-                child: const Text('Forgot Password?'),
-              ),
-            ),
-          ],
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           SizedBox(
             height: 52,
             child: ElevatedButton(
@@ -708,8 +396,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
               Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) => SignupScreen(
-                    prefilledEmail: _emailController.text,
-                    prefilledPhone: _phoneController.text,
+                    prefilledEmail: _emailController.text.trim(),
                   ),
                 ),
               );
@@ -718,37 +405,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
               'Don\'t have an account? Sign Up',
               style: TextStyle(fontWeight: FontWeight.bold, color: theme.colorScheme.primary),
             ),
-          ),
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              const Expanded(child: Divider()),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12.0),
-                child: Text('OR SOCIAL LOGIN', style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey)),
-              ),
-              const Expanded(child: Divider()),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _showGoogleAccountPicker,
-                  icon: const Icon(Icons.g_mobiledata, color: Color(0xFF4285F4), size: 24),
-                  label: const Text('Google'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _showMicrosoftAccountPicker,
-                  icon: const Icon(Icons.window, color: Color(0xFF00A4EF), size: 20),
-                  label: const Text('Microsoft'),
-                ),
-              ),
-            ],
           ),
         ],
       ),

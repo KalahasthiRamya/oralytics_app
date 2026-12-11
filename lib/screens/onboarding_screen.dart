@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'login_screen.dart';
 
 class OnboardingScreen extends StatefulWidget {
@@ -53,6 +54,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> with TickerProvider
     super.dispose();
   }
 
+  Future<void> _completeOnboardingAndNavigate() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('has_completed_onboarding', true);
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -66,9 +76,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> with TickerProvider
               child: Padding(
                 padding: const EdgeInsets.only(right: 8.0, top: 8.0),
                 child: TextButton(
-                  onPressed: () => Navigator.of(context).pushReplacement(
-                    MaterialPageRoute(builder: (_) => const LoginScreen()),
-                  ),
+                  onPressed: _completeOnboardingAndNavigate,
                   child: const Text('Skip', style: TextStyle(fontSize: 16)),
                 ),
               ),
@@ -116,8 +124,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> with TickerProvider
                             );
                           },
                           child: Text(
-                            _pages[_currentPage]['title']!,
-                            key: ValueKey<String>('title_$_currentPage'),
+                            _pages[index]['title']!,
+                            key: ValueKey<String>('title_$index'),
                             style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold),
                             textAlign: TextAlign.center,
                           ),
@@ -134,8 +142,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> with TickerProvider
                             );
                           },
                           child: Text(
-                            _pages[_currentPage]['description']!,
-                            key: ValueKey<String>('desc_$_currentPage'),
+                            _pages[index]['description']!,
+                            key: ValueKey<String>('desc_$index'),
                             style: theme.textTheme.bodyLarge,
                             textAlign: TextAlign.center,
                           ),
@@ -181,9 +189,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> with TickerProvider
                       ),
                       onPressed: () {
                         if (_currentPage == _pages.length - 1) {
-                          Navigator.of(context).pushReplacement(
-                            MaterialPageRoute(builder: (_) => const LoginScreen()),
-                          );
+                          _completeOnboardingAndNavigate();
                         } else {
                           _pageController.nextPage(
                             duration: const Duration(milliseconds: 600),

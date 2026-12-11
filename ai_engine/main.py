@@ -40,14 +40,21 @@ def read_root():
 @app.post("/predict/oral-score")
 def predict_oral_score(data: UserHealthInput):
     res = predictor.predict_score_and_risk(data.model_dump())
-    return {"oral_health_score": res["oral_health_score"], "category": res["category"]}
+    return {
+        "oral_health_score": res["oral_health_score"],
+        "category": res["category"],
+        "model_used": res["model_used"],
+        "disclaimer": res["disclaimer"],
+    }
 
 @app.post("/predict/risk")
 def predict_risk(data: UserHealthInput):
     res = predictor.predict_score_and_risk(data.model_dump())
     return {
         "overall_risk_level": res["overall_risk_level"],
-        "risk_breakdown": res["risk_breakdown"]
+        "risk_breakdown": res["risk_breakdown"],
+        "model_used": res["model_used"],
+        "disclaimer": res["disclaimer"],
     }
 
 @app.post("/recommendations")
@@ -67,13 +74,33 @@ def get_recovery_timeline(data: UserHealthInput):
 
 @app.post("/weekly-summary")
 def get_weekly_summary(data: UserHealthInput):
-    patterns = PatternDetector.detect_patterns_and_summaries([])
-    return {"weekly_summary": patterns["weekly_summary"], "habit_patterns": patterns["habit_patterns"]}
+    payload = data.model_dump()
+    pred = predictor.predict_score_and_risk(payload)
+    patterns = PatternDetector.detect_patterns_and_summaries(
+        [],
+        user_data=payload,
+        predicted_score=pred["oral_health_score"],
+    )
+    return {
+        "weekly_summary": patterns["weekly_summary"],
+        "habit_patterns": patterns["habit_patterns"],
+        "insights": patterns["insights"],
+        "disclaimer": patterns["disclaimer"],
+    }
 
 @app.post("/monthly-report")
 def get_monthly_report(data: UserHealthInput):
-    patterns = PatternDetector.detect_patterns_and_summaries([])
-    return {"monthly_report": patterns["monthly_report"]}
+    payload = data.model_dump()
+    pred = predictor.predict_score_and_risk(payload)
+    patterns = PatternDetector.detect_patterns_and_summaries(
+        [],
+        user_data=payload,
+        predicted_score=pred["oral_health_score"],
+    )
+    return {
+        "monthly_report": patterns["monthly_report"],
+        "disclaimer": patterns["disclaimer"],
+    }
 
 @app.post("/chat")
 def ai_chat(data: ChatMessageInput):

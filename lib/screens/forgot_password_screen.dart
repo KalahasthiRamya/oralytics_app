@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../services/firebase_service.dart';
-import '../services/api_service.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
   const ForgotPasswordScreen({super.key});
@@ -16,6 +15,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with Single
   late Animation<double> _lockScale;
 
   int _buttonState = 0; // 0 = Normal, 1 = Loading, 2 = Success
+  String? _statusMessage;
+  bool _isError = false;
 
   @override
   void initState() {
@@ -37,7 +38,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with Single
     } else {
       _lockController.reverse();
     }
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   @override
@@ -48,44 +49,50 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with Single
     super.dispose();
   }
 
-  void _handleReset() async {
+  Future<void> _handleReset() async {
     final email = _emailController.text.trim();
-    if (email.isEmpty || !email.contains('@')) {
+    if (email.isEmpty || !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+      setState(() {
+        _buttonState = 0;
+        _isError = true;
+        _statusMessage = 'Please enter a valid registered email address.';
+      });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a valid email address.')),
+        const SnackBar(content: Text('Please enter a valid registered email address.')),
       );
       return;
     }
 
-    setState(() => _buttonState = 1); // Loading
+    setState(() {
+      _buttonState = 1;
+      _statusMessage = null;
+      _isError = false;
+    });
 
-    // 1. Dispatch REST API backend password reset email
-    final apiRes = await ApiService.forgotPassword(email);
-
-    // 2. Dispatch Firebase Password Reset Email
-    await FirebaseService.sendPasswordResetEmail(email);
+    final fbRes = await FirebaseService.sendPasswordResetEmail(email);
 
     if (!mounted) return;
 
-    final message = apiRes['message'] ?? 'Password reset request processed.';
-    final isSuccess = apiRes['success'] == true;
+    final isSuccess = fbRes['success'] == true;
+    final message = (fbRes['message'] ??
+            (isSuccess
+                ? 'If an account exists for that email address, Firebase has sent a password reset link. Please check your inbox and spam folder.'
+                : 'Unable to send password reset email. Please try again.'))
+        .toString();
 
-    setState(() => _buttonState = isSuccess ? 2 : 0);
+    setState(() {
+      _buttonState = isSuccess ? 2 : 0;
+      _isError = !isSuccess;
+      _statusMessage = message;
+    });
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: isSuccess ? Colors.green : Colors.orange.shade800,
+        backgroundColor: isSuccess ? Colors.green : Theme.of(context).colorScheme.error,
         duration: const Duration(seconds: 5),
       ),
     );
-
-    if (isSuccess) {
-      await Future.delayed(const Duration(milliseconds: 1500));
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-    }
   }
 
   @override
@@ -123,7 +130,6 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with Single
                 ),
               ),
               const SizedBox(height: 24),
-
               Text(
                 'Forgot Password?',
                 style: theme.textTheme.displayMedium?.copyWith(
@@ -132,14 +138,12 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with Single
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 8),
-
               Text(
                 'Enter your registered email address and we will send you a password reset link.',
                 style: theme.textTheme.bodyMedium?.copyWith(color: Colors.grey),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 32),
-
               AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 decoration: BoxDecoration(
@@ -158,6 +162,15 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with Single
                   controller: _emailController,
                   focusNode: _emailFocus,
                   keyboardType: TextInputType.emailAddress,
+                  onChanged: (_) {
+                    if (_buttonState == 2 || _statusMessage != null) {
+                      setState(() {
+                        if (_buttonState == 2) _buttonState = 0;
+                        _statusMessage = null;
+                        _isError = false;
+                      });
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: 'Email Address',
                     hintText: 'alex.johnson@oralytics.app',
@@ -168,22 +181,65 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with Single
                   ),
                 ),
               ),
-              const SizedBox(height: 28),
-
-              SizedBox(
-                height: 56,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 300),
-                  child: ElevatedButton(
-                    onPressed: _buttonState != 0 ? null : _handleReset,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _buttonState == 2 ? Colors.green : theme.colorScheme.primary,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      elevation: 4,
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: _isError
+                        ? theme.colorScheme.error.withValues(alpha: 0.08)
+                        : Colors.green.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _isError
+                          ? theme.colorScheme.error.withValues(alpha: 0.4)
+                          : Colors.green.withValues(alpha: 0.4),
                     ),
-                    child: _buildButtonChild(theme),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        _isError ? Icons.error_outline : Icons.mark_email_read_outlined,
+                        color: _isError ? theme.colorScheme.error : Colors.green.shade700,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _statusMessage!,
+                          style: TextStyle(
+                            color: _isError ? theme.colorScheme.error : Colors.green.shade800,
+                            fontSize: 13.5,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+              ],
+              const SizedBox(height: 24),
+              SizedBox(
+                height: 56,
+                child: ElevatedButton(
+                  onPressed: _buttonState == 1 ? null : _handleReset,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _buttonState == 2 ? Colors.green : theme.colorScheme.primary,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    elevation: 4,
+                  ),
+                  child: _buildButtonChild(theme),
+                ),
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.arrow_back_rounded),
+                label: const Text('Back to Sign In'),
               ),
             ],
           ),
