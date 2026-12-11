@@ -1,0 +1,10 @@
+{
+  "name": "oralytics-load-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Baseline load testing (100 VUs x 60s) and Excel/Markdown metrics reporting for Oralytics Backend.",
+  "scripts": {
+    "load:local": "node baseline-load-test.js --local --vus 100 --duration 60 --think-ms 150",
+    "load:url": "node baseline-load-test.js --vus 100 --duration 60 --think-ms 150 --url"
+  }
+}

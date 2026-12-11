@@ -53,3 +53,7 @@ android/key.properties
 *.jks
 *.keystore
 
+
+# Node & Appium Test Dependencies
+**/node_modules/
+**/.appium/

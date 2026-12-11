@@ -1,0 +1,9 @@
+{
+  "name": "repo-security-toolkit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Framework-agnostic backend security discovery, SAST, dependency, DAST, and Excel/Markdown report generator.",
+  "dependencies": {
+    "exceljs": "^4.4.0"
+  }
+}
