@@ -255,33 +255,47 @@ async function main() {
   const opts = parseArgs();
   const backendDir = path.join(ROOT_DIR, 'backend');
   const testSecret = 'load_test_ephemeral_secret_0123456789abcdef';
+  const testUserId = '65f000000000000000000001';
   let child = null;
+  let serverLogs = '';
   let targetUrl = opts.url;
 
   if (opts.local) {
     const port = 3399;
     targetUrl = `http://127.0.0.1:${port}`;
-    child = spawn(process.execPath, [path.join(backendDir, 'server.js')], {
-      cwd: backendDir,
-      env: {
-        ...process.env,
-        NODE_ENV: 'staging',
-        APP_ENV: 'staging',
-        PORT: String(port),
-        HOST: '127.0.0.1',
-        REQUIRE_MONGODB: 'false',
-        DB_NAME: 'oralytics_staging',
-        MONGODB_URI: 'mongodb://127.0.0.1:27099/oralytics_staging',
-        ALLOWED_ORIGINS: 'https://oralytics.web.app',
-        ALLOW_MOCK_OTP: 'false',
-        FIREBASE_SERVICE_ACCOUNT_KEY: '',
-        GEMINI_API_KEY: '',
-        SMTP_USER: '',
-        SMTP_PASS: '',
-        JWT_SECRET: testSecret,
-        JWT_REFRESH_SECRET: 'load_test_ephemeral_refresh_0123456789abcdef',
-      },
-      stdio: ['ignore', 'ignore', 'ignore'],
+    const hasConfiguredMongo = Boolean((process.env.MONGODB_URI || '').trim());
+    child = spawn(
+      process.execPath,
+      ['-r', path.join(__dirname, 'local-server-runner.js'), path.join(backendDir, 'server.js')],
+      {
+        cwd: backendDir,
+        env: {
+          ...process.env,
+          NODE_ENV: 'development',
+          APP_ENV: 'development',
+          PORT: String(port),
+          HOST: '127.0.0.1',
+          REQUIRE_MONGODB: 'false',
+          DB_NAME: process.env.DB_NAME || 'oralytics_loadtest',
+          MONGODB_URI: hasConfiguredMongo ? process.env.MONGODB_URI : 'mongodb://127.0.0.1:27099/oralytics_loadtest',
+          LOADTEST_USER_ID: testUserId,
+          ALLOWED_ORIGINS: 'https://oralytics.web.app',
+          ALLOW_MOCK_OTP: 'false',
+          FIREBASE_SERVICE_ACCOUNT_KEY: '',
+          GEMINI_API_KEY: '',
+          SMTP_USER: '',
+          SMTP_PASS: '',
+          JWT_SECRET: testSecret,
+          JWT_REFRESH_SECRET: 'load_test_ephemeral_refresh_0123456789abcdef',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    child.stdout.on('data', (d) => {
+      if (serverLogs.length < 4000) serverLogs += d.toString();
+    });
+    child.stderr.on('data', (d) => {
+      if (serverLogs.length < 4000) serverLogs += d.toString();
     });
   }
 
@@ -291,12 +305,33 @@ async function main() {
   const agent = new client.Agent({ keepAlive: true, maxSockets: Math.max(250, opts.vus * 2) });
 
   try {
-    await waitForReady(client, agent, parsed);
+    try {
+      await waitForReady(client, agent, parsed);
+    } catch (readyErr) {
+      if (serverLogs) console.error('Server logs:\n', serverLogs);
+      throw readyErr;
+    }
 
-    const sampleToken = jwt.sign({ id: 'user_demo_alex' }, testSecret, { expiresIn: '1h' });
+    // Wait briefly for MongoDB connection if MONGODB_URI was configured (e.g. GitHub Actions service container)
+    let includeHealthEndpoint = true;
+    if (opts.local) {
+      let healthOk = false;
+      const maxChecks = (process.env.MONGODB_URI || '').trim() ? 15 : 2;
+      for (let i = 0; i < maxChecks; i++) {
+        const h = await sendHttpGet(client, agent, parsed, '/api/health', {});
+        if (h.ok && h.status === 200) {
+          healthOk = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      includeHealthEndpoint = healthOk;
+    }
+
+    const sampleToken = jwt.sign({ id: testUserId }, testSecret, { expiresIn: '1h' });
     const routeMix = [
       { path: '/live', headers: {} },
-      { path: '/api/health', headers: {} },
+      ...(includeHealthEndpoint ? [{ path: '/api/health', headers: {} }] : []),
       { path: '/api/user/profile', headers: opts.local ? { Authorization: `Bearer ${sampleToken}` } : {} },
       { path: '/api/tracking/daily-summary', headers: opts.local ? { Authorization: `Bearer ${sampleToken}` } : {} },
       { path: '/api/assessment/summary', headers: opts.local ? { Authorization: `Bearer ${sampleToken}` } : {} },

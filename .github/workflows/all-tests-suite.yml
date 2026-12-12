@@ -209,6 +209,16 @@ jobs:
   baseline_load_test:
     name: 4. Baseline Load Test (100 VUs x 60s)
     runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -224,6 +234,9 @@ jobs:
           npm --prefix scripts/security install --no-audit --no-fund --silent
 
       - name: Run 100-VU 1-Minute Baseline Load Test
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:27017/oralytics_loadtest
+          DB_NAME: oralytics_loadtest
         run: |
           TARGET_URL="${{ inputs.target_api_url || vars.STAGING_API_URL }}"
           if [ -n "$TARGET_URL" ]; then
